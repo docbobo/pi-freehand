@@ -1,0 +1,6 @@
+# Local isolated agent config and session state
+/.agent/
+/.pig/sessions/
+
+# Built Piglet Binaries and checksum sidecars (scripts/build.sh output)
+/pig-*

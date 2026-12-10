@@ -1,0 +1,38 @@
+#!/bin/sh
+# Stand-in for `gc` to exercise gc-hooks without a Gas City workspace.
+#
+#   GC_BIN=scripts/fake-gc GC_PI_TRANSCRIPT_DIR=/tmp/mirror \
+#     ./pig-freehand-gc --approve -p "..."
+#
+# Every call is logged to $GC_FAKE_LOG (default /tmp/fake-gc.log), so you can
+# confirm the event order and the managed-hook environment.
+#
+# Set GC_FAKE_SUPPRESS=1 to mimic a real managed session, where gc suppresses
+# `prime --hook` because it already delivered the startup prompt inline.
+set -eu
+log=${GC_FAKE_LOG:-/tmp/fake-gc.log}
+
+{
+  printf 'ARGS: %s\n' "$*"
+  printf 'MANAGED: %s EVENT: %s SID: %s ALIAS: %s\n' \
+    "${GC_MANAGED_SESSION_HOOK:-}" "${GC_HOOK_EVENT_NAME:-}" \
+    "${GC_PROVIDER_SESSION_ID:-}" "${GC_ALIAS:-}"
+} >>"$log"
+
+case "$*" in
+  "prime --hook")
+    if [ "${GC_FAKE_SUPPRESS:-}" = "1" ] && [ -n "${GC_MANAGED_SESSION_HOOK:-}" ]; then
+      exit 0
+    fi
+    cat <<'OUT'
+[Fake_City] worker • SIMULATED
+
+# Gas City Agent
+SIMULATED PRIME CONTEXT: you are worker in Fake_City.
+OUT
+    ;;
+  "handoff --auto context cycle") echo "SIMULATED HANDOFF recorded" ;;
+  "hook --inject") echo "SIMULATED WORK QUEUE: no ready work." ;;
+  "nudge drain --inject") echo "SIMULATED NUDGES: none." ;;
+  "mail check --inject") echo "SIMULATED MAIL: no unread mail." ;;
+esac

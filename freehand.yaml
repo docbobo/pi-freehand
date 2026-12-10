@@ -1,0 +1,27 @@
+name: freehand
+description: "Freehand-on-PiG test rig"
+
+model:
+  provider: openrouter
+  name: deepseek/deepseek-v4.1-flash-1017
+
+systemPrompt:
+  file: ./.pig/freehand/prompt.md
+
+extensions:
+  - name: codemode
+    tools: [codemode]
+  - name: freehand
+    origins: [local:./.pig/extensions/freehand]
+  - name: prompt-arrow
+    origins: [local:./.pig/extensions/prompt-arrow]
+  - name: tokyo-night
+    origins: [local:./.pig/extensions/tokyo-night]
+  - name: opencode-console
+    origins: [local:./.pig/extensions/opencode-console]
+
+tools: [bash]
+
+discovery:
+  extensions: []
+  skills: []

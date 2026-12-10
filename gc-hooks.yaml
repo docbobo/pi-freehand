@@ -1,0 +1,10 @@
+name: gc-hooks
+description: "Gas City hooks (native PiG port of .pi/extensions/gc-hooks.js)"
+
+extensions:
+  - name: gc-hooks
+    origins: [local:./.pig/extensions/gc-hooks]
+
+discovery:
+  extensions: []
+  skills: []

@@ -6,16 +6,25 @@ extension, so the two can be compared on the same tasks.
 
 ## Run it
 
+As a Piglet (from this folder):
+
+```sh
+pig --piglet ./freehand.yaml --approve
+```
+
+Without the Piglet, load only the extension:
+
 ```sh
 pig -ne --approve -e .pig/extensions/freehand
 ```
 
-`-ne` keeps the globally configured extensions out of the run, so `bash` is the
-only tool the model gets. `--approve` trusts this project's `.pig/settings.json`
-and `.pig/freehand/prompt.md`. Plain `pig` in this folder also picks up the
-project settings and discovers the extension, but PiG appends the harness
-compression tools (`compress`, `decompress`, …) on top, so it is not a clean
-Freehand.
+`-ne` keeps the globally configured extensions out of the run. The extension
+gives the model FreeHand's prompt, its `bash` tool, `codemode` over that tool
+and its editable transcript, and hides everything else.
+
+Plain `pig` in this folder also picks up the project extension, but it loads the
+other installed extensions too — and one of them may register a tool named
+`bash`, which PiG reports as a conflict. Use `-ne` for a clean FreeHand.
 
 For a non-interactive run:
 
@@ -27,79 +36,246 @@ pig -ne --approve -e .pig/extensions/freehand -p "Your prompt"
 
 | File | What it does |
 |---|---|
-| `.pig/freehand/prompt.md` | Freehand's prompt, with its runtime placeholder resolved |
-| `.pig/extensions/freehand/extension.go` | native Go factory: system prompt override, per-run tool loadout, per-turn meter |
-| `.pig/extensions/freehand/context_edits.go` | transcript sync and branch-local `context_edit` drafts |
-| `.pig/extensions/freehand/*_test.go` | unit tests for the transcript diff |
+| `.pig/freehand/prompt.md` | FreeHand's prompt, word for word, with its two runtime placeholders resolved |
+| `.pig/extensions/freehand/extension.go` | system prompt override, context/turn events, meter, revert |
+| `.pig/extensions/freehand/transcript.go` | the editable JSONL transcript, message construction, repair |
+| `.pig/extensions/freehand/bash_tool.go` | FreeHand's `bash`: 120 s default, detached-job hint, middle truncation |
+| `.pig/extensions/freehand/footer.go` | FreeHand's one-line footer: model and effort, busy hint, context bar, cost; the context figure matches the meter and carries `≈` after an edit estimate |
 | `.pig/settings.json` | `defaultTools: ["bash"]`, compaction off |
-| `scripts/test.sh` | runs the Go tests against the SDK staged by `pig` |
+| `.pig/freehand/config.json` | optional: `bash_timeout_s` (default 120), `tool_output_max_chars` (default 40000) |
+| `scripts/test.sh` | runs the Go tests of every extension that has them against the SDK staged by `pig` |
+| `scripts/sync-extensions.sh` | re-copies `../pig-extensions/{prompt-arrow,tokyo-night,opencode-console}` and `../gc-hooks/.pig/extensions/gc-hooks` into `.pig/extensions/`, then validates both Piglets |
+| `freehand.yaml` | the Piglet: prompt, `bash` plus a `codemode` scope entry over it, no discovery, 4 loaded extensions, model `openrouter/deepseek/deepseek-v4.1-flash-1017` |
+| `.pig/extensions/gc-hooks/` | native port of Gas City's `.pi/extensions/gc-hooks.js` |
+| `gc-hooks.yaml` | Piglet that runs only the `gc-hooks` extension |
+| `freehand-gc.yaml` | `freehand` plus the `gc-hooks` extension |
+| `scripts/build.sh` | syncs the extensions, then builds, verifies and checksums a signed binary for the Piglet named as its first argument (default `freehand`) |
 
 ## How it maps onto Freehand
 
 | Freehand | Here |
 |---|---|
-| descriptive ~200-word prompt | `prompt.md`, forced onto each request from a `before_agent_start` handler |
-| one `bash` tool, model-set timeouts | `defaultTools: ["bash"]` plus `SetActiveTools(["bash"])` before each run; PiG's bash takes a per-call `timeout` with no default |
-| model edits its own transcript | the model edits the session JSONL; on `turn_end` the file is diffed against the session projection PiG would send, and the differences become `context_edit` entries |
+| descriptive ~200-word prompt | `prompt.md`, byte-identical to upstream, forced onto the request by a `before_agent_start` handler |
+| one `bash` tool, model-set timeouts | `defaultTools: ["bash"]`, `SetActiveTools(["bash", "codemode"])` before each run, and an extension `bash` that shadows PiG's built-in with upstream's description, `timeout_s` default 120 and 40000-char middle truncation |
+| model edits its own transcript | the model edits a `freehand-transcript.jsonl` next to the session file; `context` sends that version, and `turn_end` adopts edits made during the turn |
 | compaction off | `compaction.enabled: false`; PiG keeps its last-resort summarize |
-| per-turn meter line | appended on `turn_end` |
+| per-turn meter | a `[harness] turn N \| context … \| total in … (cached …) out … \| $… \| … min elapsed` line written into the transcript at `turn_end`; the context figure is the token count of the request that just ran, or — right after an edit is adopted — a size-scaled estimate of the edited transcript, as in upstream (`agent.py:409`, `1044`) |
+| one-line footer | `footer.go` installs PiG's `setFooter` renderer: model · effort on the left, then the context bar and cost on the right |
 
-The diff runs on `turn_end`, so the model's edits land on the next request. An
-entry the model deleted becomes `context_edit` with `replacement: null`; an
-entry whose content it rewrote carries the new content.
+## The transcript
 
-## What the model can and cannot do to its context
+The model's working copy is a JSONL file, one message per line:
 
-- delete a line – that entry leaves the context
-- rewrite an entry's content – the new content is what gets sent
-- add a line – ignored
-- delete an assistant message that carries tool calls – its tool results go with
-  it, and the other way round, because a call without its result is rejected by
-  the provider
-- edit a compaction or branch summary – not offered
+```json
+{"id":"m1","role":"user","content":[{"type":"text","text":"…"}]}
+{"id":"m2","role":"assistant","content":[{"type":"text","text":"…"}]}
+{"id":"m3","role":"toolResult","content":[{"type":"text","text":"[exit 0, 0.0s]"}],"toolCallId":"…","toolName":"bash","isError":false}
+{"id":"m4","role":"custom","content":"[harness] turn 1 | …","customType":"freehand-meter"}
+```
+
+Its absolute path is what `{transcript_path}` resolves to in the prompt.
+
+The loop follows FreeHand's `runtime/agent.py`:
+
+1. Before every request, `context` returns the transcript as the model last wrote it,
+   plus any message PiG appended since (the user's prompt).
+2. During a turn the model edits the file with `bash`. At `turn_end` the file is
+   re-read; this turn's assistant message and tool results are the tail that follows
+   the edited items.
+3. `turn_end` then writes the file again with those messages and the meter line.
+4. If the provider rejects the edited transcript, `agent_before_settle` restores the
+   last accepted version, appends a note, hides the failed reply and asks PiG for one
+   more request.
+5. The meter line's context figure is the prompt tokens of the request that just ran,
+   or, right after an edit is adopted, a size-scaled estimate of the edited transcript
+   that holds until the next request measures it:
+
+```
+[harness] turn 2 | context 9,018 / 1,048,576 tokens | total in …
+[harness] turn 3 | context 9,761 → ≈2,510 (-74%) / 1,048,576 tokens | total in …
+[harness] turn 4 | context 1,605 / 1,048,576 tokens | total in …
+```
+
+PiG's own session log is never edited. An edit is only in the file, which is also what
+a resumed session reads — so `pig -c` continues the transcript the model left behind,
+and `/tree` and `/fork` still work on PiG's log.
+
+## What the model can and cannot do
+
+- delete a line — that message leaves the context
+- rewrite a line's content — the new content is what gets sent
+- reorder lines — the send order is the file order
+- add a line — sent as the role it names (`user`, `assistant`, `toolResult`, or `custom` when no role is given)
+- add an image with `{"type":"image","path":"shot.png"}` — read from disk and sent as an image part
+- the tool calls and results PiG produced in a turn stay adjacent: a call without its
+  result gets an error result, a result without its call is dropped
+- a file that does not parse, or a line that is neither text nor images, is rejected:
+  the previous transcript stays in effect and the model gets a note
 
 ## Differences the harness imposes
 
-- PiG keeps the session append-only: an edit is stored as a `context_edit` entry
-  on the branch, so navigating back to an earlier point restores the original
-  context. In Freehand the file is the only copy.
-- Entries the model deletes are gone from the file itself. The model edits PiG's
-  own history, not a separate copy of it.
-- PiG still owns the TUI, sessions and forks, retries, tool-output truncation,
-  the model catalog and prompt caching. None of that is Freehand, so a benchmark
-  comparison measures PiG's plumbing too.
-- The extension is a Go subprocess. It asks the host for the session projection
-  and branch on each `turn_end`; it does not run inside the agent process.
-- The meter line is a model-visible message on turns that continue, and a
-  display-only entry on the closing turn; a trailing custom message otherwise
-  swallows `pig -p` output.
-- PiG records the base system sections in the stored system message even when a
-  `before_agent_start` handler force-replaces the prompt; the provider request
-  carries the Freehand prompt. Benchmark checks should read the request, not
-  only the session's system message.
-- Freehand's prompt sentence about adding an image as an image part has no PiG
-  equivalent, so it is left out of `prompt.md`.
-
-## Test
-
-```sh
-PATH="$HOME/.pig/toolchains/go/bin:$PATH" scripts/test.sh
-```
-
-The script builds a throwaway `go.work` against `pig reload --sdk-path`, so it
-never writes `go.work` or `go.sum` into the extension. Validation through the
-real resolver is:
-
-```sh
-pig install ./.pig/extensions/freehand --validate-only --json
-```
+- PiG keeps the session append-only and owns `/tree`, `/fork` and resume; the
+  transcript is a working copy, not the only record (in Freehand the file is the only copy).
+- PiG owns the TUI, retries, model catalog, prompt caching and the last-resort
+  summarize at the window edge.
+- The meter is written into the transcript rather than the branch, so `pig -p` does
+  not print it. It is model-visible on the next request, as in Freehand.
+- The meter and footer context figures are the extension's own, not PiG's session
+  projection: `GetContextUsage()` measures PiG's session, which an edit of the transcript
+  never touches. Both follow upstream's two sources instead: the last request's real
+  prompt tokens, replaced after an edit by an estimate until the next request measures
+  the edited transcript. This includes edits adopted at the next request, so the footer
+  bar shrinks as soon as the edited transcript is sent. A resumed session starts from
+  the last request in the session log instead of 0%. The footer marks the estimated
+  percentage with `≈`.
+- `turn` in the meter counts meter lines in the transcript. Cost and token totals
+  are restored from the session log on resume; the footer's context percentage
+  comes from PiG and reads 0% until the next request.
+- The 120 s `bash` timeout and the 40000-char truncation are the extension's defaults,
+  set in `config.json` as in Freehand's `config.json`.
+- The extension registers `bash`, so two extensions that both define `bash` conflict
+  (PiG reports one as failed). Freehand-on-PiG therefore wants `-ne`.
 
 ## Checked
 
-- the provider request carries the Freehand prompt, with the real transcript
-  path, and only `bash` in `tools`
-- deleting the first user message from the session file produces a
-  `context_edit` with `replacement: null`, and the next request omits it
-- a deleted tool result takes its assistant tool call and sibling results with
-  it (unit test)
-- meter lines appear once per turn
+`scripts/test.sh` (no model, no network) covers:
+
+- an edit is adopted from the file, including a delete, a rewrite, an added line and a reorder; all ids stay unique
+- a tool call without its result gets one, and an orphan result is dropped
+- restoring the last accepted transcript keeps the prompt that triggered the failed request
+- resuming sums the session log's assistant usage, so the footer starts at the previous cost
+- an added image line is read from disk and becomes an image content block
+- `bash` reports its exit code and time, kills at `timeout_s`, and truncates the middle
+- the prompt resolves `{transcript_path}` and `{image_part}`; the interactive note appears only in `tui`/`rpc`
+- the meter uses Freehand's fields and format, reporting the last request's prompt tokens
+  and the size-scaled estimate with its percentage drop right after an adopted edit
+- the footer drops the bar, cost and hint in Freehand's order as the terminal narrows,
+  uses the meter's context figure, marks an edit estimate with `≈`, shrinks when an edit
+  is adopted at the next request, and starts a resumed session at the previous context
+
+A live non-interactive run against Claude Haiku through OpenRouter exercised a
+tool call: the transcript held the user prompt, the assistant `bash` call, its
+`[exit 0, 0.0s]` result, the `[harness] turn 1 | …` meter, the closing reply and
+the second meter line. Resuming that session read the transcript back, appended
+the new prompt, continued with unique ids (`m7`–`m10`), and started the footer at
+the previous `$0.0002` instead of zero.
+
+## Build a binary
+
+`scripts/build.sh` syncs the sibling extensions, builds a Piglet Binary with the
+extensions fused in, signs it, and verifies it:
+
+```sh
+./scripts/build.sh              # -> ./pig-freehand
+./scripts/build.sh freehand-gc  # -> ./pig-freehand-gc
+./scripts/build.sh gc-hooks     # -> ./pig-gc-hooks
+PIGLET_OUT=/tmp/fh ./scripts/build.sh freehand-gc
+PIG_SOURCE_ROOT=~/src/PiG PIGLET_KEY=~/.pig/freehand.key ./scripts/build.sh freehand
+```
+
+The first argument names the Piglet (`<name>.yaml` in this folder); it defaults
+to `freehand`, and the output and checksum follow it (`pig-<name>`,
+`pig-<name>.sha256`).
+
+A native build compiles against the PiG source, so it needs a checkout of the
+PiG tag this binary reports (`pig version`; currently v0.9.0):
+
+```sh
+git clone --depth 1 --branch v0.9.0 https://github.com/MichaelKinsy/PiG /home/admin/src/PiG
+pig piglet keygen ~/.pig/freehand.key
+```
+
+The script defaults to `/home/admin/src/PiG` and `~/.pig/freehand.key`, and
+exits with a hint if either is missing. It removes an existing output first,
+because `pig piglet build` refuses to overwrite. `--format script` needs no
+source checkout and writes a launcher that runs this rig's `freehand.yaml` by
+path; `--format image` needs `pig setup container`.
+
+### Checksums
+
+Each build also writes `<out>.sha256` beside the binary, and the script prints
+the digest. The binary digest changes on every rebuild (Go links in build
+metadata), so the sidecar, not the README, is the current value:
+
+```sh
+sha256sum -c pig-freehand.sha256
+```
+
+For a digest that only changes when the Piglet's inputs change, use the
+`piglet definition:` line that `pig piglet verify` prints (currently
+`sha256:4c214255…`). That digest covers `freehand.yaml` plus the resolved
+extensions, and is recorded inside the binary. `pig piglet verify` also prints
+the per-extension component hashes.
+
+## gc-hooks
+
+The port is maintained in the sibling `../gc-hooks` rig and copied in by
+`scripts/sync-extensions.sh`. `.pig/extensions/gc-hooks` is a native port of
+Gas City's Pi extension
+`../../.pi/extensions/gc-hooks.js` (ported from sha256
+`33ff458e218c91d259d7f3d9f4be579df7b22803491daf0df9b85dd621ff6f61`,
+`GC_PI_HOOK_VERSION` 10). It keeps the JavaScript hook contract:
+
+| JS event | Port | What it does |
+|---|---|---|
+| `session_start` | `OnSessionStart` | `gc prime --hook` with `GC_MANAGED_SESSION_HOOK=1`, `GC_HOOK_EVENT_NAME=SessionStart`; parks the output for the next agent start; mirrors the transcript |
+| `session_compact` | `EventSessionCompact` | `gc prime --hook` (`PreCompact`), `gc handoff --auto "context cycle"`, mirror |
+| `before_agent_start` | `EventBeforeAgentStart` | `gc hook --inject`, `gc nudge drain --inject`, `gc mail check --inject`, appended to the prompt and returned as `forceSystemPrompt` |
+| `message_end`, `agent_end`, `session_shutdown` | same names | mirror the transcript |
+
+The gc output reaches the model as the `gas_city` prompt section, set through
+`systemPromptOptions.sections`. Freehand forces its own full prompt, which
+discards sections, so `freehand` carries every non-base extension section into
+the forced prompt, and `gc-hooks` also re-asserts its text on the final system
+message in `context_with_system`. That way the priming survives whichever
+extension writes the prompt last.
+
+The transcript mirror copies the session JSONL when `GC_PI_TRANSCRIPT_DIR` is
+set, or writes a header plus `ctx.GetEntries()` when the file does not exist.
+Writes are atomic (temp file plus rename), and the filename uses the same
+`safePiSessionID` sanitizing as `internal/sessionlog/pi_reader.go`.
+`GC_BIN`, `GC_PROVIDER_SESSION_ID(_REQUIRED)` and the 30s timeout match the JS.
+Failures are logged to stderr and never fail the hook.
+
+Run it with the `gc-hooks` Piglet, or alongside anything else with `-e`:
+
+```sh
+pig --piglet ./gc-hooks.yaml --approve          # hooks only
+pig --piglet ./freehand-gc.yaml --approve       # Freehand rig + hooks
+pig -ne --approve -e .pig/extensions/gc-hooks -p "..."
+```
+
+Unlike the JS file it is not managed by `gc hooks install`, so a `gc` upgrade
+cannot overwrite it; port future hook changes by hand.
+
+## The Piglet, and ignoring global settings
+
+`freehand.yaml` declares the same rig as a named Piglet (prompt, the `freehand`
+extension plus `prompt-arrow`, `tokyo-night` and `opencode-console` copied in by
+`scripts/sync-extensions.sh`, `tools: [bash]`, no ambient discovery, and the
+`openrouter/deepseek/deepseek-v4.1-flash-1017` model). Run it by path:
+
+```sh
+pig --piglet ./freehand.yaml --approve
+```
+
+A Piglet cannot ignore the global `~/.pig/agent/settings.json`. PiG merges that
+file under the project file and the Piglet, so keys such as `enabledModels`,
+`defaultModel` and global-only options still apply. The Piglet's `settings:`
+block only carries UI defaults (`quietStartup`, `tuiMode`, `theme`, `markdown`).
+
+The `freehand` extension resolves its project files (`.pig/freehand/prompt.md`
+and `config.json`) from the working directory first, then from the package
+directory the Piglet Binary was built from. That fallback is what lets the
+binary run as a Gas City agent from the city root: without it the cwd-only
+lookup misses the rig, and the harness stays inactive (PiG's default footer,
+no transcript, all tools) even though the Piglet's system prompt loaded.
+
+To run against an isolated config, point `--agent-dir` at `.agent/`. That
+directory holds a minimal `settings.json` (compaction off, `defaultTools:
+["bash"]`) and symlinks to the real `auth.json` and `models-store.json`, so the
+isolated run keeps the logins:
+
+```sh
+pig --agent-dir ./.agent --piglet ./freehand.yaml --approve
+```
