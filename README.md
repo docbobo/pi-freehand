@@ -19,8 +19,9 @@ pig -ne --approve -e .pig/extensions/freehand
 ```
 
 `-ne` keeps the globally configured extensions out of the run. The extension
-gives the model FreeHand's prompt, its `bash` tool, `codemode` over that tool
-and its editable transcript, and hides everything else.
+gives the model FreeHand's prompt, its `bash` tool, `codemode` over that tool,
+its editable transcript and FreeHand's full-screen tree UI, and hides everything
+else.
 
 Plain `pig` in this folder also picks up the project extension, but it loads the
 other installed extensions too — and one of them may register a tool named
@@ -41,6 +42,8 @@ pig -ne --approve -e .pig/extensions/freehand -p "Your prompt"
 | `.pig/extensions/freehand/transcript.go` | the editable JSONL transcript, message construction, repair |
 | `.pig/extensions/freehand/bash_tool.go` | FreeHand's `bash`: 120 s default, detached-job hint, middle truncation |
 | `.pig/extensions/freehand/footer.go` | FreeHand's one-line footer: model and effort, busy hint, context bar, cost; the context figure matches the meter and carries `≈` after an edit estimate |
+| `.pig/extensions/freehand/ui.go` | the full-screen FreeHand UI: tree transcript, folded shell runs, turn receipts, input, scrolling and footer |
+| `.pig/extensions/freehand/ui_test.go` | tests for command classification, summaries, wrapping, scrolling and transcript loading |
 | `.pig/settings.json` | `defaultTools: ["bash"]`, compaction off |
 | `.pig/freehand/config.json` | optional: `bash_timeout_s` (default 120), `tool_output_max_chars` (default 40000) |
 | `scripts/test.sh` | runs the Go tests of every extension that has them against the SDK staged by `pig` |
@@ -61,6 +64,48 @@ pig -ne --approve -e .pig/extensions/freehand -p "Your prompt"
 | compaction off | `compaction.enabled: false`; PiG keeps its last-resort summarize |
 | per-turn meter | a `[harness] turn N \| context … \| total in … (cached …) out … \| $… \| … min elapsed` line written into the transcript at `turn_end`; the context figure is the token count of the request that just ran, or — right after an edit is adopted — a size-scaled estimate of the edited transcript, as in upstream (`agent.py:409`, `1044`) |
 | one-line footer | `footer.go` installs PiG's `setFooter` renderer: model · effort on the left, then the context bar and cost on the right |
+| full-screen tree UI | `ui.go` opens a `ui.custom` overlay that draws the thread with `›`, `├─`, `│` and `╰─`, folds a run of shell commands into `Ran N shell commands`, and closes each user turn with `✓ Worked for Ns` |
+
+## The UI
+
+In a TUI session the extension opens a full-screen `ui.custom` overlay and draws
+the conversation the way FreeHand does:
+
+```text
+ › Run the tests
+ │
+ ├─ I'll run the suite and look at the failures.
+ │
+ ├─ Read 2 files, listed 1 directory, ran 3 shell commands · 1 failed
+ ├─ Two tests fail in the parser; the fixture still expects the old token.
+ │
+ ╰─ ✓ Worked for 58s
+```
+
+The model's prose is indented under `│`, consecutive `bash` calls are folded
+by the command they ran (`Searched for`, `Read`, `Listed`, `Ran`), and command
+output stays out of the transcript. Thinking blocks are hidden. A failed command
+adds `· N failed`.
+
+Keys:
+
+| Key | Action |
+|---|---|
+| Enter | send the prompt; while a run is going, queue it as a follow-up |
+| Up / Down | input history when the editor is empty, otherwise scroll |
+| PageUp / PageDown | scroll the conversation |
+| Esc | stop the current run, or clear the editor when idle |
+| Ctrl+A / Ctrl+E / Ctrl+U / Ctrl+K / Ctrl+W | editor movement and editing, when the host forwards the key |
+| `/quit`, `/exit` | close the overlay and shut down the session |
+
+PiG's own bindings may claim a control key before the overlay sees it; typed
+text and Enter always reach the overlay. `Ctrl+C` and `Ctrl+D` keep their usual
+PiG behavior.
+
+The overlay is skipped in `-p`, JSON and RPC modes, where there is no terminal
+UI. `ui.go` keeps the rendered frame until the conversation, editor or width
+changes, so the host's invalidation and resize frames do not rebuild the whole
+transcript.
 
 ## The transcript
 

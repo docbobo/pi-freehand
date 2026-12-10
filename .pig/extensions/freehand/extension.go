@@ -22,6 +22,7 @@ func Extension() *sdk.Extension {
 	e := sdk.New(extensionName)
 	s := &state{}
 	e.RegisterTool(bashToolDefinition())
+	registerUIEvents(e, s)
 
 	e.OnSessionStart(func(ctx sdk.Context, _ map[string]any) (any, error) {
 		s.startedAt = time.Now()
@@ -29,6 +30,7 @@ func Extension() *sdk.Extension {
 		s.seedTotals(ctx)
 		enforceLoadout(ctx)
 		s.installFooter(ctx)
+		s.startUI(ctx)
 		return nil, nil
 	})
 
