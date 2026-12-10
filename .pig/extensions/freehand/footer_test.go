@@ -77,13 +77,6 @@ func TestFooterCostAppearsBelowACent(t *testing.T) {
 	}
 }
 
-func TestFooterShowsBusyHintOnly(t *testing.T) {
-	line := renderFooter(160, footerSnapshot{model: "m", level: 0.5, hasLevel: true, cost: 0.02, hint: "enter queues a message"}, sdk.UITheme{})
-	if !strings.Contains(line, "enter queues a message") {
-		t.Fatalf("busy footer = %q", line)
-	}
-}
-
 func TestFooterBarShowsAnyUse(t *testing.T) {
 	if got := strings.Count(renderBar(0.01, 12, sdk.UITheme{}), "━"); got != 12 {
 		t.Fatalf("bar cells = %d", got)

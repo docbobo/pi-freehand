@@ -2,5 +2,5 @@
 /.agent/
 /.pig/sessions/
 
-# Built Piglet Binaries and checksum sidecars (scripts/build.sh output)
+# Built Piglet binaries and checksum sidecars (Makefile output)
 /pig-*
