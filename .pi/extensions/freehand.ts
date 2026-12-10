@@ -79,13 +79,6 @@ function readTranscript(path: string): Map<string, AnyEntry> {
 	return byId;
 }
 
-/** The model-visible content Pi currently holds for an entry. */
-function storedContent(entry: AnyEntry): unknown {
-	if (entry.type === "custom_message") return entry.content;
-	if (entry.type === "message") return entry.message?.content;
-	return undefined;
-}
-
 /** The content the model wrote into the transcript, or undefined when this entry is not rewritable. */
 function proposedContent(source: AnyEntry, inFile: AnyEntry): unknown {
 	if (source.type === "custom_message") {
@@ -137,7 +130,20 @@ function contextEdits(ctx: ExtensionContext): ContextEditDraft[] {
 		}
 		const proposed = proposedContent(source, fileEntry);
 		if (proposed === undefined) continue;
-		if (stable(proposed) !== stable(storedContent(source))) rewrite.set(source.id, proposed);
+		// A replacement must be a string or an array, matching what Pi's context_edit accepts. A
+		// malformed rewrite would otherwise throw during boundary validation and discard this whole
+		// turn's proposal (every edit plus the meter), so leave the entry untouched instead.
+		if (typeof proposed !== "string" && !Array.isArray(proposed)) continue;
+		// Compare against the content Pi would actually send — the projected message, which already
+		// reflects any earlier context_edit — not the raw source entry. Otherwise a rewrite looks
+		// different on every later turn and is re-emitted, and reverting to the original is impossible.
+		const effective = (projected.messages[0] as AnyEntry)?.content;
+		const role = source.message?.role;
+		const normalized =
+			(role === "assistant" || role === "toolResult") && typeof proposed === "string"
+				? [{ type: "text", text: proposed }]
+				: proposed;
+		if (stable(normalized) !== stable(effective)) rewrite.set(source.id, proposed);
 	}
 
 	// A tool call without its results, or a result without its call, is rejected by the
