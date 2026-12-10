@@ -17,6 +17,9 @@
  *   3. `turn_end` then writes the file again, with the turn's messages and the meter line.
  *   4. If the provider rejects the edited transcript, `agent_before_settle` restores the last
  *      accepted version, tells the model, and asks for one more request.
+ *   5. The meter line reports the tokens of the last request; right after an adopted edit it reports
+ *      FreeHand's size-scaled estimate of the edited transcript (agent.py:409, 1044-1046) instead,
+ *      because Pi's own context number measures Pi's session, which no edit of ours changes.
  *
  * Pi's session log is never edited, so resume, `/tree` and `/fork` keep working; the file is
  * a working copy and, as in FreeHand, the only thing the model's edits change.
@@ -57,6 +60,9 @@ const IMAGE_TYPES: Record<string, string> = {
 	".gif": "image/gif",
 	".webp": "image/webp",
 };
+const IMAGE_PART_TYPES = new Set(["image", "input_image", "image_url"]);
+// FreeHand's per-image figure for its estimate ("not billed, not sent") — agent.py:387.
+const IMAGE_TOKENS_EST = 1500;
 const ZERO_USAGE = {
 	input: 0,
 	output: 0,
@@ -86,6 +92,45 @@ function normalizeContent(role: string | undefined, content: unknown): unknown {
 	}
 	return content;
 }
+/** (JSON characters with image data left out, number of images) of transcript items. An image is
+ *  hundreds of KB of base64 but only a thousand or two tokens, so an estimate scaled by size must
+ *  leave the image data out — FreeHand's text_size() (agent.py:390). */
+function textSize(value: unknown): { chars: number; images: number } {
+	let images = 0;
+	const strip = (node: unknown): unknown => {
+		if (Array.isArray(node)) return node.map(strip);
+		if (node && typeof node === "object") {
+			const record = node as AnyRecord;
+			const type = record.type;
+			if (typeof type === "string" && IMAGE_PART_TYPES.has(type)) {
+				images++;
+				return { type };
+			}
+			const out: AnyRecord = {};
+			for (const [key, item] of Object.entries(record)) out[key] = strip(item);
+			return out;
+		}
+		return node;
+	};
+	return { chars: JSON.stringify(strip(value)).length, images };
+}
+
+/** The context after an edit, from the context before it (*t0* tokens): text scaled by its size,
+ *  images counted. FreeHand's estimate_tokens() (agent.py:409). Null when there is nothing to
+ *  scale from, which leaves the last real measurement in place. */
+function estimateTokens(t0: number | null, before: unknown, after: unknown): number | null {
+	const b = textSize(before);
+	const a = textSize(after);
+	if (!t0 || !b.chars) return null;
+	const text = Math.max(t0 - b.images * IMAGE_TOKENS_EST, 0);
+	return Math.round(text * (a.chars / b.chars) + a.images * IMAGE_TOKENS_EST);
+}
+
+function percentChange(before: number, after: number): string {
+	if (!before) return "0%";
+	const percent = Math.round((after / before - 1) * 100);
+	return `${percent > 0 ? "+" : ""}${percent}%`;
+}
 
 export default function freehand(pi: ExtensionAPI) {
 	let startedAt = Date.now();
@@ -103,6 +148,10 @@ export default function freehand(pi: ExtensionAPI) {
 	let nextId = 1;
 	let compacting = false;
 	let resetFromBranch = false;
+	// FreeHand's two sources for the number in the meter: the last request's real input tokens, and
+	// the estimate that replaces it after an edit until the next request reports real usage again.
+	let lastContextTokens: number | null = null;
+	let contextEst: number | null = null;
 
 	const promptPath = (ctx: ExtensionContext) => join(ctx.cwd, PROMPT_RELATIVE_PATH);
 	const active = (ctx: ExtensionContext) => existsSync(promptPath(ctx));
@@ -136,6 +185,8 @@ export default function freehand(pi: ExtensionAPI) {
 		nextId = 1;
 		compacting = false;
 		resetFromBranch = false;
+		lastContextTokens = null;
+		contextEst = null;
 	}
 
 	/** One transcript line: the entry's id, role and content, plus what a rewrite must keep. */
@@ -426,11 +477,16 @@ export default function freehand(pi: ExtensionAPI) {
 	}
 
 	function meterLine(turn: number, ctx: ExtensionContext): string {
-		const usage = ctx.getContextUsage();
-		const context =
-			usage?.tokens != null
-				? `${usage.tokens.toLocaleString()} / ${usage.contextWindow.toLocaleString()} tokens`
-				: "context unknown";
+		// Never `getContextUsage()`'s token count: it measures Pi's session projection, which our edits do
+		// not touch, and Pi only re-derives it when a context_edit or compaction invalidates it. The window
+		// is Pi's and is safe to take from there.
+		const window = ctx.getContextUsage()?.contextWindow;
+		const real = lastContextTokens ?? ctx.getContextUsage()?.tokens ?? null;
+		const shown =
+			contextEst != null && real != null
+				? `${real.toLocaleString()} → ≈${contextEst.toLocaleString()} (${percentChange(real, contextEst)})`
+				: ((real ?? contextEst)?.toLocaleString() ?? "unknown");
+		const context = window ? `${shown} / ${window.toLocaleString()} tokens` : `${shown} tokens`;
 		const cost = ` | $${totals.cost.toFixed(2)}`;
 		const elapsed = Math.max(0, Date.now() - startedAt) / 60000;
 		return (
@@ -659,6 +715,14 @@ export default function freehand(pi: ExtensionAPI) {
 			totals.cacheRead += usage.cacheRead ?? 0;
 			totals.output += usage.output ?? 0;
 			totals.cost += usage.cost?.total ?? 0;
+			// What the request really cost in prompt tokens: FreeHand records the same number as
+			// `last_context_tokens` (agent.py:1390) and drops its estimate whenever a real one arrives.
+			// A failed request reports no usable number, which leaves the previous one in place.
+			const prompt = (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
+			if (prompt > 0) {
+				lastContextTokens = prompt;
+				contextEst = null;
+			}
 		}
 		// A failed request never produced a turn: there is nothing to add to the transcript, and the
 		// edited transcript it carried is not accepted. `agent_before_settle` restores it.
@@ -674,7 +738,12 @@ export default function freehand(pi: ExtensionAPI) {
 		lastGood = items.slice();
 		editedPending = false;
 
-		if (!compacting) adoptIfEdited(ctx);
+		const before = items;
+		if (!compacting && adoptIfEdited(ctx)) {
+			// The edit is what the next request carries, so the number must describe it before that request
+			// reports real usage — scaled from the total of the request that just ran.
+			contextEst = estimateTokens(lastContextTokens, before, items);
+		}
 		items.push({
 			role: "custom",
 			customType: METER_TYPE,

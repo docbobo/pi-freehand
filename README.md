@@ -30,7 +30,7 @@ Plain `pi` in this folder also picks up the project extension, but it loads the 
 | one `bash` tool, model-set timeouts | `defaultTools: ["bash"]`, `setActiveTools(["bash"])` before each run, and an extension `bash` that shadows Pi's built-in with upstream's description, `timeout_s` default 120 and 40000-char middle truncation |
 | model edits its own transcript | the model edits a `freehand-transcript.jsonl` next to the session file; `context` sends that version, and `turn_end` adopts edits made during the turn |
 | compaction off | `compaction.enabled: false`; Pi keeps its last-resort summarize |
-| per-turn meter | a `[harness] turn N \| context … \| total in … (cached …) out … \| $… \| … min elapsed` line written into the transcript at `turn_end` |
+| per-turn meter | a `[harness] turn N \| context … \| total in … (cached …) out … \| $… \| … min elapsed` line written into the transcript at `turn_end`; the context figure is the token count of the request that just ran, or — right after an edit is adopted — a size-scaled estimate of the edited transcript, as in upstream (`agent.py:409`, `1044`) |
 
 ## The transcript
 
@@ -70,6 +70,7 @@ Pi's own session log is never edited. An edit is only in the file, which is also
 - Pi owns the TUI, retries, model catalog, prompt caching and the last-resort summarize at the window edge.
 - The meter is written into the transcript rather than the branch, so `pi -p` does not print it. It is model-visible on the next request, as in Freehand.
 - `turn` in the meter counts meter lines in the transcript; cost and token totals restart when a session is resumed.
+- The meter's context figure is the extension's own, not Pi's footer number. `ctx.getContextUsage()` measures Pi's session projection, which an edit of the transcript never touches, and Pi only re-derives it when a `context_edit` or a compaction invalidates it — so the footer keeps showing the pre-edit size. The figure follows upstream's two sources instead: the last request's real prompt tokens, replaced after an edit by an estimate until the next request measures the edited transcript.
 - The 120 s `bash` timeout and the 40000-char truncation are the extension's defaults, set in `config.json` as in Freehand's `config.json`.
 - The extension registers `bash`, so two extensions that both define `bash` conflict (Pi reports one as failed). Freehand-on-Pi therefore wants `-ne`.
 
@@ -80,6 +81,7 @@ Pi's own session log is never edited. An edit is only in the file, which is also
 - the file is written before the first request and after every turn, with Freehand's meter format
 - a deleted line disappears from the next request; an added line appears; reordering is honored
 - a mid-turn edit is adopted at `turn_end`, after the turn's own messages
+- the meter reports the last request's prompt tokens, then an estimate with the drop right after an adopted edit, then the next request's real figure
 - a tool call without its result gets one, and an orphan result is dropped
 - an added image line is read and sent as an image part
 - a rejected edit is restored, the failed reply is hidden, and the run continues

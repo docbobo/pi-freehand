@@ -17,7 +17,7 @@ extension `bash` conflicts with any other extension that registers `bash` (hence
 | 6 | Pi JSONL vs `transcript.json` | `freehand-transcript.jsonl`, Pi's log untouched |
 | 7 | bash tool differs | same-named `bash` with 120 s default, detached hint, middle truncation |
 | 8 | interactive addendum missing | appended when `ctx.mode` is `tui`/`rpc` |
-| 9 | meter shows fewer numbers | FreeHand's fields and format |
+| 9 | meter shows fewer numbers, and its figure measured Pi's session instead of the request | FreeHand's fields and format; the figure is the last request's prompt tokens, or upstream's size-scaled estimate right after an edit (`agent.py:409`) |
 | 10 | closing-turn meter | moved into the file, so print mode is unaffected |
 
 The text below is the plan as it was written; the section numbers are what the table refers to.

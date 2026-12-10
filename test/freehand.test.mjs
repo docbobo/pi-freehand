@@ -77,7 +77,8 @@ await run("turn_end", { type: "turn_end", turnIndex: 0, message: a1, toolResults
 let file = lines();
 assert.equal(file.length, 3, "user, assistant and meter");
 assert.equal(file[1].role, "assistant");
-assert.match(file[2].content, /^\[harness\] turn 1 \| context 1,234 \/ 200,000 tokens \| total in 10 \(cached 2\) out 5 \| \$0\.01 \| 0\.0 min elapsed$/, "FreeHand meter format");
+// the figure is the request's own usage (input 10 + cacheRead 2), not the 1,234 stubbed below it
+assert.match(file[2].content, /^\[harness\] turn 1 \| context 12 \/ 200,000 tokens \| total in 10 \(cached 2\) out 5 \| \$0\.01 \| 0\.0 min elapsed$/, "FreeHand meter format");
 
 // ---- turn 2: delete the assistant, add a line, reorder --------------------------------------
 file.splice(1, 1);
@@ -186,6 +187,36 @@ assert.ok(withImage.content[0].data.length > 20, "the image is read from disk");
 const meters = lines().filter((l) => l.customType === "freehand-meter");
 assert.ok(meters.length >= 1);
 assert.match(meters[meters.length - 1].content, /^\[harness\] turn \d+ \|/);
+
+// ---- the meter's number: the last request's usage, or the estimate of an adopted edit --------
+const bigUsage = { input: 50000, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 50010, cost: { total: 0.02 } };
+const lastMeter = () => lines().filter((l) => l.customType === "freehand-meter").at(-1);
+const endTurn = (turnIndex, message, toolResults = []) =>
+	run("turn_end", { type: "turn_end", turnIndex, message, toolResults, messageEntryId: `e${turnIndex}`, toolResultEntryIds: [], contextEntries: [], contextMessages: [], llmMessages: [], pendingMessages: [], canContinue: true, outcome: "completed", entries: [] });
+const bulkUser = user("run the bulk command");
+const bulkCall = { type: "toolCall", id: "c9", name: "bash", arguments: { command: "seq 1 4000" } };
+const bulkAssistant = assistant([bulkCall], { stopReason: "toolUse", usage: bigUsage });
+const bulkResult = toolResult("c9", "z".repeat(20000));
+const bulkPool = [bulkUser, bulkAssistant, bulkResult];
+out = await run("context", { type: "context", messages: [bulkUser] });
+await endTurn(90, bulkAssistant, [bulkResult]);
+assert.match(lastMeter().content, /context 50,000 \/ 200,000 tokens/, "the meter reports the tokens of the request that just ran");
+
+// the model drops the bulky result while the next turn runs
+out = await run("context", { type: "context", messages: [...bulkPool] });
+write(lines().filter((l) => !JSON.stringify(l.content).includes("zzzz")));
+const droppedReply = assistant([{ type: "text", text: "dropped it" }], { usage: bigUsage });
+await endTurn(91, droppedReply);
+assert.match(
+	lastMeter().content,
+	/context 50,000 \u2192 \u2248[\d,]+ \(-[6-9]\d%\) \/ 200,000 tokens/,
+	"an adopted edit is reported as an estimate of the edited transcript",
+);
+
+// the next request measures the edited transcript, and the real number takes over
+out = await run("context", { type: "context", messages: [...bulkPool, droppedReply] });
+await endTurn(92, assistant([{ type: "text", text: "ok" }], { usage: { input: 7000, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 7005, cost: { total: 0.01 } } }));
+assert.match(lastMeter().content, /context 7,000 \/ 200,000 tokens/, "a real measurement replaces the estimate");
 
 // ---- bash tool: default timeout, truncation, exit tail ---------------------------------------
 const bash = tools.get("bash");
