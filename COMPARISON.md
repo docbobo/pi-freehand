@@ -127,6 +127,13 @@ The rig keeps the intent (a self-meter the model sees each turn) but shows fewer
 numbers than upstream, and the closing-turn handling is a Pi-specific workaround
 (`pi -p` output) that FreeHand does not need.
 
+> **Updated by the rewrite.** The rig's line now carries upstream's field set and precision, and
+> the context figure follows upstream's two sources instead of Pi's: the prompt tokens of the last
+> request, and, right after an adopted edit, `estimate_tokens`' size-scaled estimate of the edited
+> transcript (`agent.py:409`, `1044-1046`). `getContextUsage()` supplies only the window — its token
+> count measures Pi's session projection, which an edit of the transcript never changes, so it pinned
+> the pre-edit size and showed no prune.
+
 ## 7. Accuracy of the README's own claims
 
 Confirmed:

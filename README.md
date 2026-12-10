@@ -51,6 +51,13 @@ The loop follows FreeHand's `runtime/agent.py`:
 2. During a turn the model edits the file with `bash`. At `turn_end` the file is re-read; this turn's assistant message and tool results are the tail that follows the edited items.
 3. `turn_end` then writes the file again with those messages and the meter line.
 4. If the provider rejects the edited transcript, `agent_before_settle` restores the last accepted version, appends a note, hides the failed reply and asks Pi for one more request.
+5. The meter line's context figure is the prompt tokens of the request that just ran, or, right after an edit is adopted, a size-scaled estimate of the edited transcript that holds until the next request measures it:
+
+```
+[harness] turn 2 | context 9,018 / 1,048,576 tokens | total in …
+[harness] turn 3 | context 9,761 → ≈2,510 (-74%) / 1,048,576 tokens | total in …
+[harness] turn 4 | context 1,605 / 1,048,576 tokens | total in …
+```
 
 Pi's own session log is never edited. An edit is only in the file, which is also what a resumed session reads — so `pi -c` continues the transcript the model left behind, and `/tree` and `/fork` still work on Pi's log.
 

@@ -220,6 +220,12 @@ return `[harness] turn ${event.turnIndex + 1} | ${context} | total in ${in.toLoc
      + `${((Date.now() - startedAt) / 60000).toFixed(1)} min elapsed`;
 ```
 
+As implemented, `context` takes the request's own prompt tokens (`input + cacheRead + cacheWrite`),
+not `getContextUsage().tokens`: that counts Pi's session projection, which a transcript edit never
+changes, so it kept reporting the pre-edit size and no prune could show. Only the window comes from
+`getContextUsage()`. An adopted edit replaces the figure with upstream's size-scaled estimate until
+the next request measures the edited transcript (see `estimateTokens`).
+
 ## 10. Meter delivery on the closing turn — *Pi, minor*
 
 Upstream appends the status line on every turn *including the last* (it is a developer
