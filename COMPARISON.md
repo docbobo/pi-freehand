@@ -1,8 +1,9 @@
-> **Status note.** The rig was rewritten after this comparison: it now keeps a FreeHand-style
-> editable transcript (`freehand-transcript.jsonl`) and sends that, which closes the memory,
-> addition, reordering, image and revert differences below. What follows is the state the
-> comparison found, kept for reference; see `FIXES.md` for what changed and `README.md` for
-> the current design.
+> **Historical comparison (pre-rewrite).** The findings below describe commit `992545b`,
+> not the current rig. The extension now uses the upstream prompt text, provides its own
+> FreeHand-style `bash` tool, and sends an editable JSONL transcript with image support
+> and rollback for rejected edits. The main remaining architectural difference is that
+> Pi owns the append-only session log and last-resort summarization. See [README.md](README.md)
+> for current behavior and [FIXES.md](FIXES.md) for the changes since this comparison.
 
 # FreeHand-on-Pi vs. microsoft/FreeHand
 
