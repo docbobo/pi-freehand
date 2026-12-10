@@ -8,46 +8,83 @@ A test rig: [microsoft/FreeHand](https://github.com/microsoft/FreeHand)'s four d
 pi -ne -e .pi/extensions/freehand.ts
 ```
 
-`-ne` keeps the globally configured extensions out of the run, so `bash` is the only tool the model gets. Plain `pi` in this folder also picks up the project settings and this extension, but Pi appends the harness compression tools (`compress`, `decompress`, …) on top, so it is not a clean Freehand.
+`-ne` keeps the globally configured extensions out of the run. The extension gives the model FreeHand's prompt, its `bash` tool and its editable transcript, and hides everything else.
+
+Plain `pi` in this folder also picks up the project extension, but it loads the other installed extensions too — and one of them may register a tool named `bash`, which Pi reports as a conflict. Use `-ne` for a clean Freehand.
 
 ## Files
 
 | File | What it does |
 |---|---|
-| `.pi/freehand/prompt.md` | Freehand's prompt, with its two runtime placeholders resolved |
-| `.pi/extensions/freehand.ts` | system prompt override, transcript sync, per-turn meter |
+| `.pi/freehand/prompt.md` | Freehand's prompt, word for word, with its two runtime placeholders resolved |
+| `.pi/extensions/freehand.ts` | system prompt override, editable transcript, `bash` tool, meter, revert |
 | `.pi/settings.json` | `defaultTools: ["bash"]`, compaction off |
+| `.pi/freehand/config.json` | optional: `bash_timeout_s` (default 120), `tool_output_max_chars` (default 40000) |
+| `test/freehand.test.mjs` | the transcript, revert, pairing, image and `bash` cases, with a fake Pi |
 
 ## How it maps onto Freehand
 
 | Freehand | Here |
 |---|---|
-| descriptive ~200-word prompt | `prompt.md`, forced onto the request by a `before_agent_start` handler |
-| one `bash` tool, model-set timeouts | `defaultTools: ["bash"]` plus `setActiveTools(["bash"])` before each run; Pi's bash takes a per-call `timeout` with no default |
-| model edits its own transcript | the model edits the session JSONL; on `turn_end` the file is diffed against the context Pi would send, and the differences become `context_edit` entries |
+| descriptive ~200-word prompt | `prompt.md`, byte-identical to upstream, forced onto the request by a `before_agent_start` handler |
+| one `bash` tool, model-set timeouts | `defaultTools: ["bash"]`, `setActiveTools(["bash"])` before each run, and an extension `bash` that shadows Pi's built-in with upstream's description, `timeout_s` default 120 and 40000-char middle truncation |
+| model edits its own transcript | the model edits a `freehand-transcript.jsonl` next to the session file; `context` sends that version, and `turn_end` adopts edits made during the turn |
 | compaction off | `compaction.enabled: false`; Pi keeps its last-resort summarize |
-| per-turn meter line | appended on `turn_end` |
+| per-turn meter | a `[harness] turn N \| context … \| total in … (cached …) out … \| $… \| … min elapsed` line written into the transcript at `turn_end` |
 
-The diff runs on `turn_end`, so the model's edits land on the next request. An entry the model deleted becomes `context_edit` with `replacement: null`; an entry whose content it rewrote carries the new content.
+## The transcript
 
-## What the model can and cannot do to its context
+The model's working copy is a JSONL file, one message per line:
 
-- delete a line – that entry leaves the context
-- rewrite an entry's content – the new content is what gets sent
-- add a line – ignored
-- delete an assistant message that carries tool calls – its tool results go with it, and the other way round, because a call without its result is rejected by the provider
-- edit a compaction or branch summary – not offered
+```json
+{"id":"m1","role":"user","content":[{"type":"text","text":"…"}]}
+{"id":"m2","role":"assistant","content":[{"type":"text","text":"…"}]}
+{"id":"m3","role":"toolResult","content":[{"type":"text","text":"[exit 0, 0.0s]"}],"toolCallId":"…","toolName":"bash","isError":false}
+{"id":"m4","role":"custom","content":"[harness] turn 1 | …","customType":"freehand-meter"}
+```
+
+Its absolute path is what `{transcript_path}` resolves to in the prompt.
+
+The loop follows FreeHand's `runtime/agent.py`:
+
+1. Before every request, `context` returns the transcript as the model last wrote it, plus any message Pi appended since (the user's prompt).
+2. During a turn the model edits the file with `bash`. At `turn_end` the file is re-read; this turn's assistant message and tool results are the tail that follows the edited items.
+3. `turn_end` then writes the file again with those messages and the meter line.
+4. If the provider rejects the edited transcript, `agent_before_settle` restores the last accepted version, appends a note, hides the failed reply and asks Pi for one more request.
+
+Pi's own session log is never edited. An edit is only in the file, which is also what a resumed session reads — so `pi -c` continues the transcript the model left behind, and `/tree` and `/fork` still work on Pi's log.
+
+## What the model can and cannot do
+
+- delete a line — that message leaves the context
+- rewrite a line's content — the new content is what gets sent
+- reorder lines — the send order is the file order
+- add a line — sent as the role it names (`user`, `assistant`, `toolResult`, or `custom` when no role is given)
+- add an image with `{"type":"image","path":"shot.png"}` — read from disk and sent as an image part
+- the tool calls and results Pi produced in a turn stay adjacent: a call without its result gets an error result, a result without its call is dropped
+- a file that does not parse, or a line that is neither text nor images, is rejected: the previous transcript stays in effect and the model gets a note
 
 ## Differences the harness imposes
 
-- Pi keeps the session append-only: an edit is stored as a `context_edit` entry on the branch, so navigating back to an earlier point restores the original context. In Freehand the file is the only copy.
-- Entries the model deletes are gone from the file itself. The model edits Pi's own history, not a separate copy of it.
-- Pi still owns the TUI, sessions and forks, retries, tool-output truncation, the model catalog and prompt caching. None of that is Freehand, so a benchmark comparison measures Pi's plumbing too.
-- The meter line is a model-visible message on turns that continue, and a display-only entry on the closing turn; a trailing custom message otherwise swallows `pi -p` output.
-- Freehand's prompt sentence about adding an image as an image part has no Pi equivalent, so it is left out of `prompt.md`.
+- Pi keeps the session append-only and owns `/tree`, `/fork` and resume; the transcript is a working copy, not the only record (in Freehand the file is the only copy).
+- Pi owns the TUI, retries, model catalog, prompt caching and the last-resort summarize at the window edge.
+- The meter is written into the transcript rather than the branch, so `pi -p` does not print it. It is model-visible on the next request, as in Freehand.
+- `turn` in the meter counts meter lines in the transcript; cost and token totals restart when a session is resumed.
+- The 120 s `bash` timeout and the 40000-char truncation are the extension's defaults, set in `config.json` as in Freehand's `config.json`.
+- The extension registers `bash`, so two extensions that both define `bash` conflict (Pi reports one as failed). Freehand-on-Pi therefore wants `-ne`.
 
 ## Checked
 
-- the request carries the Freehand prompt, with the real transcript path, and only `bash` in `tools`
-- a deleted tool result and its assistant tool call are both absent from the next request
-- meter lines appear once per turn
+`node test/freehand.test.mjs` (no model, no network) covers:
+
+- the file is written before the first request and after every turn, with Freehand's meter format
+- a deleted line disappears from the next request; an added line appears; reordering is honored
+- a mid-turn edit is adopted at `turn_end`, after the turn's own messages
+- a tool call without its result gets one, and an orphan result is dropped
+- an added image line is read and sent as an image part
+- a rejected edit is restored, the failed reply is hidden, and the run continues
+- resume keeps edits, ids stay unique, and the new prompt is appended once
+- `bash` reports its exit code and time, kills at `timeout_s`, rejects an out-of-range timeout, and truncates the middle
+- the prompt is Freehand's four paragraphs with `{transcript_path}` and `{image_part}` resolved; the interactive note appears only in `tui`/`rpc`
+
+Live runs against Claude Haiku through OpenRouter exercised: two turns with a tool call, resume, a model-deleted line, an empty transcript, and a rejected image edit (400 → restore → continue).
