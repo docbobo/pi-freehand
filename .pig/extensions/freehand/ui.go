@@ -36,6 +36,7 @@ const (
 
 const (
 	uiClockTick      = 150 * time.Millisecond
+	uiSizePoll       = 250 * time.Millisecond
 	uiDockRefresh    = 15 * time.Millisecond
 	uiPasteResume    = 50 * time.Millisecond
 	uiStreamRender   = 40 * time.Millisecond
@@ -130,6 +131,8 @@ type uiState struct {
 	dialogPending     bool // a slash command that opens a selector was submitted
 	mount             uint64
 	note              string
+	// liveHeight reads the host's current height; nil until startUI sets it.
+	liveHeight func() int
 	// Render runs again for every host invalidation, including resizes and
 	// theme changes. Keep the last frame so a quiet overlay costs a slice copy,
 	// not a rebuild of the whole conversation.
@@ -163,6 +166,7 @@ func (s *state) startUI(ctx sdk.Context) {
 	u.theme = ctx.UITheme()
 	u.width = ctx.Width()
 	u.height = ctx.Height()
+	u.liveHeight = ctx.Height
 	u.loadTranscript(transcriptPath(ctx))
 	unsub, err := ctx.OnWidthChange(func(c sdk.Context, _ int) {
 		u.setSize(c)
@@ -312,6 +316,7 @@ func (s *state) startUI(ctx sdk.Context) {
 		u.mu.Unlock()
 	}
 	u.scheduleDockRefresh()
+	go u.watchSize()
 	go u.run(s)
 }
 
@@ -431,6 +436,14 @@ func (c *overlayComponent) Render(width int) []string {
 		return nil
 	}
 	u := c.u
+	// The host reports height changes to the SDK without notifying extensions,
+	// and only width changes have a handler. Read the height on each render so
+	// a height-only resize rebuilds the frame at the new size.
+	if u.liveHeight != nil {
+		if h := heightOf(u.liveHeight); h > 0 {
+			u.setLiveHeight(h)
+		}
+	}
 	u.mu.Lock()
 	if u.frameGen == u.gen && u.frameW == width && u.frameH == u.height && u.frameScroll == u.scroll {
 		out := append([]string(nil), u.frame...)
@@ -455,6 +468,46 @@ func (c *overlayComponent) Render(width int) []string {
 	}
 	u.mu.Unlock()
 	return out
+}
+
+// heightOf reads the host height without letting a stale context, such as one
+// replaced by a reload, panic the caller.
+func heightOf(read func() int) (h int) {
+	defer func() { _ = recover() }()
+	return read()
+}
+
+// setLiveHeight stores the host height and invalidates the frame when it
+// changed. It reports whether the height changed.
+func (u *uiState) setLiveHeight(h int) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if h == u.height {
+		return false
+	}
+	u.height = h
+	u.gen++
+	return true
+}
+
+// watchSize polls the host height. The SDK records height_change without
+// telling extensions, and a height-only resize reaches no width handler, so
+// nothing would redraw the overlay at the new size until some other event came
+// along.
+func (u *uiState) watchSize() {
+	ticker := time.NewTicker(uiSizePoll)
+	defer ticker.Stop()
+	for range ticker.C {
+		u.mu.Lock()
+		quit, read := u.quit, u.liveHeight
+		u.mu.Unlock()
+		if quit || read == nil {
+			return
+		}
+		if h := heightOf(read); h > 0 && u.setLiveHeight(h) {
+			u.touch()
+		}
+	}
 }
 
 func (c *overlayComponent) HandleInput(data string) (sdk.RemoteComponentResult, error) {

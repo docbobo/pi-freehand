@@ -892,3 +892,52 @@ func TestMarkdownTableRendering(t *testing.T) {
 		}
 	}
 }
+
+// A height-only resize reaches the overlay through the SDK's height reading,
+// not a width change. The frame must follow it, or the host's prompt stays
+// drawn under a transcript that is still the old size.
+func TestRenderFollowsHeightOnlyResize(t *testing.T) {
+	u := newUIState()
+	u.mount = 1
+	u.width, u.height = 80, 20
+	u.turns = []uiTurn{{
+		HasUser:  true,
+		Messages: []uiMessage{{Role: "assistant", Blocks: []uiBlock{{Kind: "text", Text: strings.Repeat("line\n", 100)}}}},
+	}}
+	host := 20
+	u.liveHeight = func() int { return host }
+	c := &overlayComponent{u: u, mount: 1}
+	if got := len(c.Render(80)); got != 20-u.dockRows {
+		t.Fatalf("tall frame = %d rows, want %d", got, 20-u.dockRows)
+	}
+	host = 10
+	if got := len(c.Render(80)); got != 10-u.dockRows {
+		t.Fatalf("after shrinking height the frame = %d rows, want %d", got, 10-u.dockRows)
+	}
+}
+
+func TestHeightOfSurvivesStaleContext(t *testing.T) {
+	if got := heightOf(func() int { panic("sdk: stale session") }); got != 0 {
+		t.Fatalf("stale height read = %d, want 0", got)
+	}
+	if got := heightOf(func() int { return 31 }); got != 31 {
+		t.Fatalf("height read = %d, want 31", got)
+	}
+}
+
+func TestSetLiveHeightInvalidatesFrame(t *testing.T) {
+	u := newUIState()
+	u.height, u.gen = 20, 7
+	if u.setLiveHeight(20) {
+		t.Fatal("same height reported a change")
+	}
+	if u.gen != 7 {
+		t.Fatalf("same height bumped gen to %d", u.gen)
+	}
+	if !u.setLiveHeight(12) {
+		t.Fatal("a new height was not reported")
+	}
+	if u.height != 12 || u.gen != 8 {
+		t.Fatalf("after resize height=%d gen=%d, want 12 and 8", u.height, u.gen)
+	}
+}
