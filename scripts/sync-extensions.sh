@@ -5,8 +5,8 @@ set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 src=$(cd "$here/../pig-extensions" && pwd)
 
-# prompt-arrow, tokyo-night and opencode-console come from ../pig-extensions.
-for name in prompt-arrow tokyo-night opencode-console; do
+# prompt-arrow and tokyo-night come from ../pig-extensions.
+for name in prompt-arrow tokyo-night; do
   dest="$here/.pig/extensions/$name"
   rm -rf "$dest"
   cp -a "$src/$name" "$dest"

@@ -1,6 +1,7 @@
 package freehand
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -44,6 +45,27 @@ func TestProjectPathFallsBackToPackageDir(t *testing.T) {
 	}
 	if got := projectPath(cwd, promptRelativePath); got != local {
 		t.Fatalf("projectPath with a local file = %q, want %q", got, local)
+	}
+}
+
+func TestPromptTemplateFallsBackToEmbeddedPrompt(t *testing.T) {
+	t.Setenv("PIG_EXT_HOST_INFO", "")
+	got := promptTemplate(t.TempDir())
+	if len(got) == 0 {
+		t.Fatal("promptTemplate returned nothing without a project prompt")
+	}
+	if !bytes.Equal(got, embeddedPrompt) {
+		t.Fatal("promptTemplate did not fall back to the embedded prompt")
+	}
+}
+
+func TestEmbeddedPromptMatchesTheRigPrompt(t *testing.T) {
+	rig, err := os.ReadFile("../../freehand/prompt.md")
+	if err != nil {
+		t.Skipf("rig prompt not available: %v", err)
+	}
+	if !bytes.Equal(rig, embeddedPrompt) {
+		t.Fatal("assets/prompt.md is stale; copy .pig/freehand/prompt.md into the extension")
 	}
 }
 

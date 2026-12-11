@@ -3,7 +3,6 @@ package freehand
 import (
 	"fmt"
 	"math"
-	"os"
 	"strings"
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
@@ -82,7 +81,7 @@ func footerContextLevel(last, estimate *float64, window int, piTokens, piPercent
 // installFooter replaces PiG's footer with the FreeHand one. Rendering reads
 // only the snapshot, so a later frame cannot call into a stale session.
 func (s *state) installFooter(ctx sdk.Context) {
-	if _, err := os.Stat(promptPath(ctx)); err != nil {
+	if !active(ctx) {
 		return // not the Freehand project: leave PiG alone
 	}
 	snapshot := s.footerSnapshot(ctx)

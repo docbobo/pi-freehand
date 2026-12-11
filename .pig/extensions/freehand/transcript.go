@@ -113,9 +113,19 @@ func promptPath(ctx sdk.Context) string {
 	return projectPath(ctx.Cwd(), promptRelativePath)
 }
 
+// promptTemplate returns the project's prompt, or the copy embedded in the
+// extension when the working directory is not the FreeHand rig. A distributed
+// Piglet Binary has fused extensions but no project tree, so the embedded copy
+// is what keeps the harness active there.
+func promptTemplate(cwd string) []byte {
+	if data, err := os.ReadFile(projectPath(cwd, promptRelativePath)); err == nil {
+		return data
+	}
+	return embeddedPrompt
+}
+
 func active(ctx sdk.Context) bool {
-	_, err := os.Stat(promptPath(ctx))
-	return err == nil
+	return len(promptTemplate(ctx.Cwd())) > 0
 }
 
 func transcriptPath(ctx sdk.Context) string {
@@ -922,8 +932,8 @@ func (s *state) restoreLastGood(reason string) {
 }
 
 func renderSystemPrompt(ctx sdk.Context) (string, bool) {
-	template, err := os.ReadFile(promptPath(ctx))
-	if err != nil {
+	template := promptTemplate(ctx.Cwd())
+	if len(template) == 0 {
 		return "", false
 	}
 	return renderPrompt(string(template), transcriptPath(ctx), ctx.Mode()), true

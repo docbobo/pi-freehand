@@ -2,7 +2,7 @@ name: freehand-gc
 description: "Freehand-on-PiG test rig with Gas City hooks"
 
 release:
-  version: 0.1.1
+  version: 0.1.2
 
 model:
   provider: openrouter
@@ -22,8 +22,6 @@ extensions:
     origins: [local:./.pig/extensions/prompt-arrow]
   - name: tokyo-night
     origins: [local:./.pig/extensions/tokyo-night]
-  - name: opencode-console
-    origins: [local:./.pig/extensions/opencode-console]
 
 tools: [bash]
 

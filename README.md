@@ -48,9 +48,9 @@ pig -ne --approve -e .pig/extensions/freehand -p "Your prompt"
 | `.pig/themes/freehand.json` | the rig theme: Tokyo Night's hues with brighter ink, a readable dim, and a wider gap between text and accent |
 | `.pig/freehand/config.json` | optional: `bash_timeout_s` (default 120), `tool_output_max_chars` (default 40000) |
 | `scripts/test.sh` | runs the Go tests of every extension that has them against the SDK staged by `pig` |
-| `scripts/sync-extensions.sh` | re-copies `../pig-extensions/{prompt-arrow,tokyo-night,opencode-console}` and `../gc-hooks/.pig/extensions/gc-hooks` into `.pig/extensions/`, then validates the Piglet |
+| `scripts/sync-extensions.sh` | re-copies `../pig-extensions/{prompt-arrow,tokyo-night}` and `../gc-hooks/.pig/extensions/gc-hooks` into `.pig/extensions/`, then validates the Piglet |
 | `.pig/extensions/gc-hooks/` | native port of Gas City's `.pi/extensions/gc-hooks.js` |
-| `freehand-gc.yaml` | the Piglet: prompt, `bash` plus a `codemode` scope entry over it, no discovery, 5 loaded extensions (including `gc-hooks`), model `openrouter/deepseek/deepseek-v4.1-flash-1017` |
+| `freehand-gc.yaml` | the Piglet: prompt, `bash` plus a `codemode` scope entry over it, no discovery, 4 loaded extensions (including `gc-hooks`), model `openrouter/deepseek/deepseek-v4.1-flash-1017` |
 | `Makefile` | syncs the extensions, then builds, verifies and checksums the signed `freehand-gc` binary; also `make sync`, `make test` and `make clean` |
 
 ## How it maps onto Freehand
@@ -282,23 +282,23 @@ sha256sum -c pig-freehand-gc.sha256
 
 For a digest that only changes when the Piglet's inputs change, use the
 `piglet definition:` line that `pig piglet verify` prints (currently
-`sha256:1cc06096…`). That digest covers `freehand-gc.yaml` plus the resolved
+`sha256:9d65c2ac…`). That digest covers `freehand-gc.yaml` plus the resolved
 extensions, and is recorded inside the binary. `pig piglet verify` also prints
 the per-extension component hashes.
 
-### Publish 0.1.1
+### Publish 0.1.2
 
-`freehand-gc.yaml` sets `release.version: 0.1.1`. The checked-in release
+`freehand-gc.yaml` sets `release.version: 0.1.2`. The checked-in release
 workflows build `linux/amd64`, `linux/arm64` and `darwin/arm64` binaries on
-native runners, attest them, and publish them as tag `v0.1.1` when that tag is
+native runners, attest them, and publish them as tag `v0.1.2` when that tag is
 pushed. The signing key's public half is `freehand-signing-key.pub`; the
 private half is the `PIGLET_SIGNING_KEY` repository secret (and
 `~/.pig/freehand.key` locally).
 
 ```sh
 gh secret set PIGLET_SIGNING_KEY -R docbobo/pi-freehand < ~/.pig/freehand.key
-git tag v0.1.1
-git push origin v0.1.1
+git tag v0.1.2
+git push origin v0.1.2
 ```
 
 A local dry run plans the same release without uploading anything:
@@ -311,9 +311,9 @@ PIG_SOURCE_ROOT=/home/admin/src/PiG pig piglet publish ./freehand-gc.yaml \
 Install it on another machine with PiG 0.9.0:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/docbobo/pi-freehand/v0.1.1/freehand-signing-key.pub
+curl -fsSLO https://raw.githubusercontent.com/docbobo/pi-freehand/v0.1.2/freehand-signing-key.pub
 pig piglet trust add ./freehand-signing-key.pub
-pig piglet pull github:docbobo/pi-freehand@0.1.1
+pig piglet pull github:docbobo/pi-freehand@0.1.2
 ```
 
 `pull` selects the host's target; pass `--target linux/amd64` or
@@ -380,8 +380,8 @@ To go back to the stock Tokyo Night palette, set `"theme": "tokyo-night"` in
 ## The Piglet, and ignoring global settings
 
 `freehand-gc.yaml` declares the rig as a named Piglet (prompt, the `freehand`
-extension plus `gc-hooks`, `prompt-arrow`, `tokyo-night` and `opencode-console`
-copied in by `scripts/sync-extensions.sh`, `tools: [bash]`, no ambient
+extension plus `gc-hooks`, `prompt-arrow` and `tokyo-night` copied in by
+`scripts/sync-extensions.sh`, `tools: [bash]`, no ambient
 discovery, and the `openrouter/deepseek/deepseek-v4.1-flash-1017` model). Run it
 by path:
 
