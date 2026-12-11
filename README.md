@@ -88,8 +88,9 @@ lines cut to its first six, a count, and its last three. A harness-injected
 message that is one whole `<system-reminder>` block (such as Gas City's deferred
 mail notice) is not yours, so it renders instead as a dim `◇ system reminder`
 note in the thread. A harness note about a transcript edit is drawn as
-`◆ The model edited its own context · 0 → 590 lines`, as FreeHand draws it,
-instead of the raw `[harness]` line. The model's prose is indented under `│` and
+`◆ The model edited its own context · 48.2K → ≈9.6K tokens (-80%)`, as
+FreeHand draws it, instead of the raw `[harness]` line. Before a request has
+reported usage, the note falls back to `861 → 1111 items`. The model's prose is indented under `│` and
 rendered as Markdown (headings, fenced code, lists, quotes, rules, and inline
 bold, italic, code, strikethrough and links).
 Consecutive `bash` calls are folded into one summary by the command they ran
