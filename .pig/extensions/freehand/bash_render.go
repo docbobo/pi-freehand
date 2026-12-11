@@ -1,6 +1,7 @@
 package freehand
 
 import (
+	"hash/fnv"
 	"regexp"
 	"strconv"
 	"strings"
@@ -32,10 +33,14 @@ type bashRun struct {
 	byID     map[string]*bashCall
 	invalid  map[string]func()
 	summary  map[int]string // turn -> id of the card that draws the summary
+	// cache holds highlighted lines, keyed by card, theme, language and a hash
+	// of the code. A card redraws on every invalidation; the host's highlighter
+	// is not meant to run on the same text twice.
+	cache map[string][]string
 }
 
 func newBashRun() *bashRun {
-	return &bashRun{byID: map[string]*bashCall{}, invalid: map[string]func(){}, summary: map[int]string{}}
+	return &bashRun{byID: map[string]*bashCall{}, invalid: map[string]func(){}, summary: map[int]string{}, cache: map[string][]string{}}
 }
 
 func (b *bashRun) reset() {
@@ -45,6 +50,7 @@ func (b *bashRun) reset() {
 	b.byID = map[string]*bashCall{}
 	b.invalid = map[string]func(){}
 	b.summary = map[int]string{}
+	b.cache = map[string][]string{}
 	b.mu.Unlock()
 }
 
@@ -155,6 +161,45 @@ func (b *bashRun) turnSummary(id string) (commands []string, failed int, active 
 	return commands, failed, active
 }
 
+// command returns the card's command.
+func (b *bashRun) command(id string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if call := b.byID[id]; call != nil {
+		return call.command
+	}
+	return ""
+}
+
+// highlighted returns the host-highlighted lines for code, or nil when there
+// is no language or the code is too large to be worth a highlight. Results are
+// cached: the renderers run again for every invalidation of the card.
+func (b *bashRun) highlighted(key, themeName, code, lang string) []string {
+	if lang == "" || code == "" || len(code) > 60000 {
+		return nil
+	}
+	hash := fnv.New32a()
+	_, _ = hash.Write([]byte(code))
+	key += "\x00" + themeName + "\x00" + lang + "\x00" + strconv.FormatUint(uint64(hash.Sum32()), 16)
+	b.mu.Lock()
+	if lines, ok := b.cache[key]; ok {
+		b.mu.Unlock()
+		return lines
+	}
+	b.mu.Unlock()
+	lines := sdk.HighlightCode(code, lang)
+	if len(lines) == 0 {
+		return nil
+	}
+	b.mu.Lock()
+	if len(b.cache) >= 64 {
+		b.cache = map[string][]string{}
+	}
+	b.cache[key] = lines
+	b.mu.Unlock()
+	return lines
+}
+
 // install registers the renderers and the events that order the cards.
 func (b *bashRun) install(e *sdk.Extension) {
 	e.SetToolRenderers("bash", sdk.ToolRenderers{
@@ -197,7 +242,8 @@ func (b *bashRun) renderResult(ctx sdk.Context, result sdk.ToolRenderResult, opt
 	id := render.ToolCallID
 	b.remember(id, render.Invalidate)
 	expanded := options.Expanded || render.Expanded
-	return b.resultLines(ctx.UITheme(), width, render.OutputPad, id, result.Content, expanded), nil
+	command := stringValue(render.Args["command"])
+	return b.resultLines(ctx.UITheme(), width, render.OutputPad, id, command, result.Content, expanded), nil
 }
 
 // callLines draws the running card's command. A finished card draws nothing
@@ -212,19 +258,26 @@ func (b *bashRun) callLines(theme sdk.UITheme, width, pad int, id, command strin
 			return nil
 		}
 	}
-	command = strings.TrimSpace(strings.SplitN(command, "\n", 2)[0])
 	if command == "" {
 		return nil
 	}
-	line := theme.Fg("accent", "$ ") + command
+	line := ""
+	if highlighted := b.highlighted("cmd:"+id, theme.Name, command, "bash"); len(highlighted) > 0 {
+		line = theme.Fg("accent", "$ ") + highlighted[0]
+	} else {
+		line = theme.Fg("accent", "$ ") + strings.TrimSpace(strings.SplitN(command, "\n", 2)[0])
+	}
 	return []string{padding(pad) + sdktui.TruncateToWidth(line, max(1, width-pad), "", false)}
 }
 
 // resultLines draws the output only when expanded, and the turn's summary when
 // this is the turn's last finished card.
-func (b *bashRun) resultLines(theme sdk.UITheme, width, pad int, id string, content []map[string]any, expanded bool) []string {
+func (b *bashRun) resultLines(theme sdk.UITheme, width, pad int, id, command string, content []map[string]any, expanded bool) []string {
 	if expanded {
-		return bashOutputLines(width, pad, content)
+		if command == "" {
+			command = b.command(id)
+		}
+		return b.outputLines(theme, width, pad, id, command, content)
 	}
 	if !b.summaryCard(id) {
 		return nil
@@ -242,7 +295,7 @@ func (b *bashRun) resultLines(theme sdk.UITheme, width, pad int, id string, cont
 	return out
 }
 
-func bashOutputLines(width, pad int, content []map[string]any) []string {
+func bashResultText(content []map[string]any) string {
 	var text strings.Builder
 	for _, block := range content {
 		if stringValue(block["type"]) != "text" {
@@ -253,19 +306,75 @@ func bashOutputLines(width, pad int, content []map[string]any) []string {
 		}
 		text.WriteString(stringValue(block["text"]))
 	}
-	body := strings.ReplaceAll(text.String(), "\r\n", "\n")
+	return text.String()
+}
+
+// outputLines draws the result. The language comes from the command: a file
+// the command read, a diff, JSON from jq. Anything else stays plain.
+func (b *bashRun) outputLines(theme sdk.UITheme, width, pad int, id, command string, content []map[string]any) []string {
+	body := strings.TrimRight(strings.ReplaceAll(bashResultText(content), "\r\n", "\n"), "\n")
 	if strings.TrimSpace(body) == "" {
 		return nil
 	}
-	lines := strings.Split(strings.TrimRight(body, "\n"), "\n")
+	lines := b.highlighted("out:"+id, theme.Name, body, bashOutputLanguage(command))
+	if len(lines) == 0 {
+		lines = strings.Split(strings.ReplaceAll(body, "\t", "   "), "\n")
+	}
 	out := make([]string, 0, min(len(lines), 500))
 	for i, line := range lines {
 		if i >= 500 {
 			break
 		}
-		out = append(out, padding(pad)+sdktui.TruncateToWidth(strings.ReplaceAll(line, "\t", "   "), max(1, width-pad), "", false))
+		out = append(out, padding(pad)+sdktui.TruncateToWidth(line, max(1, width-pad), "", false))
 	}
 	return out
+}
+
+// bashOutputLanguage guesses the language of a command's output from what the
+// command reads: a file's extension, a diff, or jq's JSON. Unknown output is
+// left unhighlighted rather than colored as a language it is not.
+func bashOutputLanguage(command string) string {
+	seg := strings.TrimSpace(strings.SplitN(command, "\n", 2)[0])
+	seg = strings.TrimSpace(strings.SplitN(seg, "|", 2)[0])
+	words := strings.Fields(seg)
+	if len(words) == 0 {
+		return ""
+	}
+	first := words[0]
+	if first == "git" && len(words) > 1 {
+		switch words[1] {
+		case "diff", "show":
+			return "diff"
+		}
+		return ""
+	}
+	switch first {
+	case "jq":
+		return "json"
+	case "cat", "head", "tail", "bat", "less", "more", "nl":
+		for _, word := range words[1:] {
+			if strings.HasPrefix(word, "-") || isDigits(word) {
+				continue
+			}
+			if lang, ok := sdk.GetLanguageFromPath(word); ok {
+				return lang
+			}
+			return ""
+		}
+	}
+	return ""
+}
+
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }

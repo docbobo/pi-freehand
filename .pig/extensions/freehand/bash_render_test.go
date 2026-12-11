@@ -72,16 +72,54 @@ func TestBashRenderCollapsesFinishedCalls(t *testing.T) {
 	if lines := b.callLines(sdk.UITheme{}, 80, 0, "a", "rg foo", true); len(lines) != 1 {
 		t.Fatalf("expanded call = %v", lines)
 	}
-	if lines := b.resultLines(sdk.UITheme{}, 80, 0, "a", nil, false); len(lines) != 1 || !strings.Contains(lines[0], "Searched for 1 pattern") {
+	if lines := b.resultLines(sdk.UITheme{}, 80, 0, "a", "rg foo", nil, false); len(lines) != 1 || !strings.Contains(lines[0], "Searched for 1 pattern") {
 		t.Fatalf("summary result = %v", lines)
 	}
-	empty := b.resultLines(sdk.UITheme{}, 80, 0, "b", nil, false)
+	empty := b.resultLines(sdk.UITheme{}, 80, 0, "b", "cat x", nil, false)
 	if len(empty) != 0 {
 		t.Fatalf("unknown card drew %v", empty)
 	}
-	output := b.resultLines(sdk.UITheme{}, 80, 0, "a", []map[string]any{{"type": "text", "text": "out\nmore"}}, true)
+	output := b.resultLines(sdk.UITheme{}, 80, 0, "a", "rg foo", []map[string]any{{"type": "text", "text": "out\nmore"}}, true)
 	if len(output) != 2 || !strings.Contains(output[1], "more") {
 		t.Fatalf("expanded output = %v", output)
+	}
+}
+
+func TestBashOutputLanguage(t *testing.T) {
+	cases := map[string]string{
+		"cat main.go":            "go",
+		"head -n 5 data.json":    "json",
+		"tail -20 notes.md":      "markdown",
+		"bat --plain x.rs":       "rust",
+		"git diff":               "diff",
+		"git show HEAD -- a.py":  "diff",
+		"jq . package.json":      "json",
+		"ls -la":                 "",
+		"rg foo | head":          "",
+		"cat file.unknownext":    "",
+	}
+	for command, want := range cases {
+		if got := bashOutputLanguage(command); got != want {
+			t.Errorf("bashOutputLanguage(%q) = %q, want %q", command, got, want)
+		}
+	}
+}
+
+func TestBashHighlightIsCached(t *testing.T) {
+	b := newBashRun()
+	first := b.highlighted("out:a", "", "package main\n", "go")
+	second := b.highlighted("out:a", "", "package main\n", "go")
+	if len(first) == 0 {
+		t.Fatal("no highlighted lines")
+	}
+	if len(second) != len(first) || &first[0] != &second[0] {
+		t.Fatal("highlight ran again instead of using the cache")
+	}
+	if got := b.highlighted("out:a", "", "package main\n", ""); got != nil {
+		t.Fatalf("no language highlighted %v", got)
+	}
+	if got := b.highlighted("out:a", "", strings.Repeat("x", 60001), "go"); got != nil {
+		t.Fatal("an oversized result was highlighted")
 	}
 }
 
@@ -95,10 +133,10 @@ func TestBashRunGroupsTurns(t *testing.T) {
 	if !b.summaryCard("a") || !b.summaryCard("b") {
 		t.Fatal("a new turn moved the earlier turn's summary")
 	}
-	if lines := b.resultLines(sdk.UITheme{}, 100, 0, "a", nil, false); len(lines) != 1 || !strings.Contains(lines[0], "Listed 1 directory") {
+	if lines := b.resultLines(sdk.UITheme{}, 100, 0, "a", "ls", nil, false); len(lines) != 1 || !strings.Contains(lines[0], "Listed 1 directory") {
 		t.Fatalf("first turn summary = %v", lines)
 	}
-	if lines := b.resultLines(sdk.UITheme{}, 100, 0, "b", nil, false); len(lines) != 1 || !strings.Contains(lines[0], "Searched for 1 pattern") {
+	if lines := b.resultLines(sdk.UITheme{}, 100, 0, "b", "rg x", nil, false); len(lines) != 1 || !strings.Contains(lines[0], "Searched for 1 pattern") {
 		t.Fatalf("second turn summary = %v", lines)
 	}
 }
