@@ -19,7 +19,6 @@ type footerSnapshot struct {
 	hasLevel    bool
 	approximate bool
 	cost        float64
-	hint        string
 }
 
 const footerMinBar = 8 // cells: a bar shorter than this becomes a percentage instead
@@ -56,9 +55,6 @@ func (s *state) footerSnapshot(ctx sdk.Context) footerSnapshot {
 	}
 	snapshot.level, snapshot.hasLevel, snapshot.approximate = footerContextLevel(
 		s.lastContextTokens, s.contextEst, window, piTokens, piPercent)
-	if idle, err := ctx.IsIdle(); err == nil && !idle {
-		snapshot.hint = "enter queues a message"
-	}
 	return snapshot
 }
 
@@ -114,14 +110,13 @@ func renderFooter(width int, snapshot footerSnapshot, theme sdk.UITheme) string 
 	if snapshot.thinking != "" {
 		head += " · " + snapshot.thinking
 	}
-	hint := snapshot.hint
 	cost := footerCost(snapshot.cost)
 	nominal := 0
 	if snapshot.hasLevel {
 		nominal = barWidth(width)
 	}
 
-	build := func(n int, withCost, withHint bool) (left, right string, leftWidth, rightWidth int) {
+	build := func(n int, withCost bool) (left, right string, leftWidth, rightWidth int) {
 		label := ""
 		if n > 0 {
 			label = "context "
@@ -154,30 +149,25 @@ func renderFooter(width int, snapshot footerSnapshot, theme sdk.UITheme) string 
 
 		left = dim("  " + head)
 		leftWidth = 2 + sdktui.VisibleWidth(head)
-		if withHint && hint != "" {
-			left += dim("   " + hint)
-			leftWidth += 3 + sdktui.VisibleWidth(hint)
-		}
 		return left, right, leftWidth, rightWidth
 	}
 
 	attempts := []struct {
-		bar, cost, hint bool
+		bar, cost bool
 	}{
-		{true, true, true},
-		{false, true, true},
-		{false, false, true},
-		{false, false, false},
+		{true, true},
+		{false, true},
+		{false, false},
 	}
 	for _, attempt := range attempts {
 		n := 0
 		if attempt.bar {
 			n = nominal
 		}
-		left, right, leftWidth, rightWidth := build(n, attempt.cost, attempt.hint)
+		left, right, leftWidth, rightWidth := build(n, attempt.cost)
 		over := leftWidth + rightWidth + 2 - width
 		if over > 0 && n-over >= footerMinBar {
-			left, right, leftWidth, rightWidth = build(n-over, attempt.cost, attempt.hint)
+			left, right, leftWidth, rightWidth = build(n-over, attempt.cost)
 			over = leftWidth + rightWidth + 2 - width
 		}
 		if over <= 0 {
