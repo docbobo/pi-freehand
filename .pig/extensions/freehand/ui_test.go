@@ -770,27 +770,14 @@ func TestWheelBurstAccumulatesBeforeScrolling(t *testing.T) {
 	}
 }
 
-func TestResumeClearsASelector(t *testing.T) {
+// A tree navigation returns to the live tail; the overlay itself stays up,
+// so there is no resume or unhide to exercise.
+func TestNavigationReturnsToTheTail(t *testing.T) {
 	u := newUIState()
-	u.hidden, u.dialogPending, u.scroll = true, true, 7
-	u.resumeNavigated()
-	if u.hidden || u.dialogPending {
-		t.Fatalf("navigation resume left hidden=%v pending=%v", u.hidden, u.dialogPending)
-	}
+	u.scroll = 7
+	u.scrollToTail()
 	if u.scroll != 0 {
-		t.Fatalf("navigation resume kept scroll=%d", u.scroll)
-	}
-
-	u.hidden, u.dialogPending, u.hideForExtension = true, true, true
-	u.finishResume()
-	if u.hidden || u.dialogPending || u.hideForExtension {
-		t.Fatalf("paste resume left hidden=%v pending=%v extension=%v", u.hidden, u.dialogPending, u.hideForExtension)
-	}
-
-	u.hidden, u.dialogPending, u.hideForExtension = true, true, true
-	u.resume()
-	if u.hideForExtension {
-		t.Fatal("resume kept the extension dialog flag")
+		t.Fatalf("navigation kept scroll=%d", u.scroll)
 	}
 }
 
@@ -829,34 +816,6 @@ func TestOtherHarnessNotesDoNotClaimAnEdit(t *testing.T) {
 	}
 	if strings.Contains(lines, "edited its own context") {
 		t.Fatalf("generic note is labelled as a context edit:\n%s", lines)
-	}
-}
-
-func TestExtensionCommandsReserveTheScreen(t *testing.T) {
-	u := newUIState()
-	u.extensionCommands = map[string]bool{"/tokyo-night": true}
-	for _, text := range []string{"/tokyo-night", "/tokyo", " /TOKYO-NIGHT "} {
-		if !u.opensExtensionDialog(text) {
-			t.Errorf("%q was not recognized as an extension dialog", text)
-		}
-	}
-	for _, text := range []string{"", "/tokyo-night list", "/thinking", "/z", "/"} {
-		if u.opensExtensionDialog(text) {
-			t.Errorf("%q was mistaken for an extension dialog", text)
-		}
-	}
-}
-
-func TestSlashDialogCommandsAreRecognized(t *testing.T) {
-	for _, text := range []string{"/thinking", "/model gpt", " /settings", "/tree", "/thin", "/tre", "/sett", "/mod"} {
-		if !slashOpensDialog(text) {
-			t.Errorf("%q was not recognized as a dialog command", text)
-		}
-	}
-	for _, text := range []string{"", "hello", "/help", "/thinkingx", "/", "/n", "/c", "/tes"} {
-		if slashOpensDialog(text) {
-			t.Errorf("%q was mistaken for a dialog command", text)
-		}
 	}
 }
 
@@ -1064,5 +1023,89 @@ func TestRenderRebuildsWhenTranscriptChanges(t *testing.T) {
 	}
 	if joined := strings.Join(second, "\n"); !strings.Contains(joined, "second answer") {
 		t.Fatalf("new text missing from the frame:\n%s", joined)
+	}
+}
+
+// A host that reports its dock sets the frame height exactly, and its report
+// outranks the local estimate from the editor text.
+func TestRenderTakesTheHostsDockHeight(t *testing.T) {
+	u := newUIState()
+	u.mount = 1
+	u.width, u.height = 80, 20
+	u.dockRows = 4
+	u.turns = []uiTurn{{
+		HasUser:  true,
+		Messages: []uiMessage{{Role: "assistant", Blocks: []uiBlock{{Kind: "text", Text: strings.Repeat("line\n", 100)}}}},
+	}}
+	u.liveDock = func() (int, error) { return 9, nil }
+	c := &overlayComponent{u: u, mount: 1}
+	if got := len(c.Render(80)); got != 20-9 {
+		t.Fatalf("frame = %d rows, want %d for a 9-row dock", got, 20-9)
+	}
+	if u.dockRows != 9 || !u.dockFromHost {
+		t.Fatalf("dockRows=%d fromHost=%v, want 9 and true", u.dockRows, u.dockFromHost)
+	}
+	if u.measureDock(80) {
+		t.Fatal("the estimate overrode the host's dock")
+	}
+	if u.dockRows != 9 {
+		t.Fatalf("estimate changed the host dock to %d", u.dockRows)
+	}
+}
+
+func TestRenderKeepsTheEstimateWithoutAHostDock(t *testing.T) {
+	u := newUIState()
+	u.mount = 1
+	u.width, u.height = 80, 20
+	u.dockRows = 4
+	u.liveDock = func() (int, error) { return 0, nil }
+	c := &overlayComponent{u: u, mount: 1}
+	if got := len(c.Render(80)); got != 20-4 {
+		t.Fatalf("frame = %d rows, want %d with no host dock", got, 20-4)
+	}
+	if u.dockFromHost {
+		t.Fatal("a zero dock was taken as a report")
+	}
+}
+
+func TestSizeStepRedrawsOnADockChange(t *testing.T) {
+	u := newUIState()
+	u.height, u.dockRows = 20, 4
+	u.liveHeight = func() int { return 20 }
+	dock := 4
+	u.liveDock = func() (int, error) { return dock, nil }
+	touched := 0
+	u.invalidate = func() { touched++ }
+	if !u.sizeStep() || touched != 0 {
+		t.Fatalf("quiet tick touched=%d, want 0", touched)
+	}
+	dock = 11 // a selector took the editor slot
+	if !u.sizeStep() {
+		t.Fatal("watcher stopped on a dock change")
+	}
+	if touched != 1 || u.dockRows != 11 {
+		t.Fatalf("touched=%d dockRows=%d, want 1 and 11", touched, u.dockRows)
+	}
+}
+
+func TestSetDockRowsRejectsAnUnreportedDock(t *testing.T) {
+	u := newUIState()
+	u.dockRows = 4
+	if u.setDockRows(0) || u.setDockRows(-2) {
+		t.Fatal("an unreported dock counted as a change")
+	}
+	if u.dockFromHost || u.dockRows != 4 {
+		t.Fatalf("unreported dock stored: fromHost=%v rows=%d", u.dockFromHost, u.dockRows)
+	}
+}
+
+func TestSetDockRowsAcceptsOneRow(t *testing.T) {
+	u := newUIState()
+	u.dockRows = 4
+	if !u.setDockRows(1) {
+		t.Fatal("a one-row dock was not reported")
+	}
+	if u.dockRows != 1 || !u.dockFromHost {
+		t.Fatalf("one-row dock: rows=%d fromHost=%v, want 1 and true", u.dockRows, u.dockFromHost)
 	}
 }

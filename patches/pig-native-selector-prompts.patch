@@ -48,6 +48,100 @@ index 43bc8e92..7ce5e858 100644
  // enqueueUIPromptLocked appends one notification and starts the drain
  // goroutine when none is running. Caller holds r.uiPrompts.mu.
  func (r *Runner) enqueueUIPromptLocked(event any) {
+diff --git a/coding/extension/host/subprocess/ui_bridge.go b/coding/extension/host/subprocess/ui_bridge.go
+index 3c27b61b..1ff72f9d 100644
+--- a/coding/extension/host/subprocess/ui_bridge.go
++++ b/coding/extension/host/subprocess/ui_bridge.go
+@@ -1495,6 +1495,7 @@ func (b *UIBridge) SetHostAction(key string, fn any) {
+ //     ui.setWidget, ui.setWorkingIndicator, ui.setWorkingMessage,
+ //     ui.setHiddenThinkingLabel, ui.setFooter, ui.setHeader, ui.setTitle,
+ //     ui.custom, ui.pasteToEditor, ui.setEditorText, ui.getEditorText,
++//     ui.getDockHeight,
+ //     ui.editor, ui.setEditorComponent, ui.addAutocompleteProvider,
+ //     ui.onTerminalInput, ui.theme, ui.getAllThemes, ui.getTheme,
+ //     ui.setTheme, ui.getToolsExpanded, ui.setToolsExpanded
+@@ -1651,6 +1652,8 @@ func (b *UIBridge) handleCall(ctx context.Context, extName string, owner *Conn,
+ 		return b.handleSetEditorText(ui, call.Args)
+ 	case "ui.getEditorText":
+ 		return b.handleGetEditorText(ui)
++	case "ui.getDockHeight":
++		return b.handleGetDockHeight(ui)
+ 	case "ui.getEditorComponent":
+ 		return b.handleGetEditorComponent(ui)
+ 
+@@ -3886,6 +3889,22 @@ func (b *UIBridge) handleGetEditorText(ui extension.UIContext) (*CallResultPaylo
+ 	return &CallResultPayload{Result: result}, nil
+ }
+ 
++// dockHeightReporter is the optional host capability behind ui.getDockHeight.
++// A UI context that cannot describe its layout reports 0, and the extension
++// falls back to its own estimate.
++type dockHeightReporter interface {
++	GetDockHeight() int
++}
++
++func (b *UIBridge) handleGetDockHeight(ui extension.UIContext) (*CallResultPayload, error) {
++	rows := 0
++	if reporter, ok := ui.(dockHeightReporter); ok {
++		rows = reporter.GetDockHeight()
++	}
++	result, _ := json.Marshal(map[string]any{"rows": rows})
++	return &CallResultPayload{Result: result}, nil
++}
++
+ func (b *UIBridge) handleGetEditorComponent(ui extension.UIContext) (*CallResultPayload, error) {
+ 	// The factory is a function of the host process; an extension process keeps its own factory (runtime.mjs getEditorComponent), so the wire
+ 	// carries whether the host has one installed.
+diff --git a/extensions/sdk/context.go b/extensions/sdk/context.go
+index 16009a6c..85c78dff 100644
+--- a/extensions/sdk/context.go
++++ b/extensions/sdk/context.go
+@@ -733,6 +733,15 @@ func (c Context) GetEditorText() (string, error) {
+ 	return hostRequired[string](c, "ui.getEditorText", nil, "text")
+ }
+ 
++// DockHeight returns the rows the fixed input dock takes at the bottom of the
++// terminal, editor slot included. A full-screen overlay sizes its frame with
++// it so an editor-slot selector or a wrapped prompt stays visible. 0 means the
++// host cannot report it, and a host or transport failure is returned as an
++// error, like [Context.GetEditorText].
++func (c Context) DockHeight() (int, error) {
++	return hostRequired[int](c, "ui.getDockHeight", nil, "rows")
++}
++
+ // SetEditorText sets the text in the input editor.
+ func (c Context) SetEditorText(text string) {
+ 	_, _ = c.callHost("ui.setEditorText", map[string]string{"text": text})
+diff --git a/internal/codingagent/ext_ui_context.go b/internal/codingagent/ext_ui_context.go
+index 0c287c1a..3b79f048 100644
+--- a/internal/codingagent/ext_ui_context.go
++++ b/internal/codingagent/ext_ui_context.go
+@@ -1006,6 +1006,25 @@ func (u *ExtUIContext) GetEditorText() string {
+ 	return ""
+ }
+ 
++// GetDockHeight reports the rows the fixed input dock takes at the current
++// terminal size. The fullscreen layout gives the transcript everything above
++// the dock, so the scroll view's viewport height is the report: terminal rows
++// minus dock rows. It runs on the main loop because the layout belongs to it.
++func (u *ExtUIContext) GetDockHeight() int {
++	if u.m == nil {
++		return 0
++	}
++	var rows int
++	_ = u.m.runOnMainAndWait(u.m.runCtx, func() error {
++		if u.m.tuiInst == nil || u.m.transcriptScrollView == nil {
++			return nil
++		}
++		rows = max(0, u.m.tuiInst.Height()-u.m.transcriptScrollView.ViewportHeight())
++		return nil
++	})
++	return rows
++}
++
+ // ─── Terminal input ──────────────────────────────────────────────────────────
+ 
+ func (u *ExtUIContext) OnTerminalInput(handler extension.TerminalInputHandler) func() {
 diff --git a/internal/codingagent/interactive.go b/internal/codingagent/interactive.go
 index 0eb30497..3eda4a0f 100644
 --- a/internal/codingagent/interactive.go

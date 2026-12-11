@@ -292,9 +292,10 @@ func Extension() *sdk.Extension {
 	e.OnEvent(sdk.EventSessionTree, func(_ sdk.Context, _ map[string]any) (any, error) {
 		s.resetFromBranch = true
 		if s.ui != nil {
-			// Enter on a tree entry closed the selector; show FreeHand again
-			// without waiting for the next key, at the restored branch's end.
-			s.ui.resumeNavigated()
+			// The tree restored the branch at its selected entry; a scroll
+			// left from the view before the menu would leave a gap under the
+			// transcript, so return to the live tail.
+			s.ui.scrollToTail()
 		}
 		return nil, nil
 	})

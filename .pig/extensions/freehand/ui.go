@@ -38,7 +38,6 @@ const (
 	uiClockTick      = 150 * time.Millisecond
 	uiSizePoll       = 250 * time.Millisecond
 	uiDockRefresh    = 15 * time.Millisecond
-	uiPasteResume    = 50 * time.Millisecond
 	uiStreamRender   = 40 * time.Millisecond
 	uiWheelRender    = 16 * time.Millisecond
 	uiHighlightRetry = 500 * time.Millisecond
@@ -88,50 +87,49 @@ type uiToolState struct {
 }
 
 type uiState struct {
-	mu                sync.Mutex
-	ctx               sdk.Context
-	theme             sdk.UITheme
-	turns             []uiTurn
-	tools             map[string]uiToolState
-	streaming         *uiMessage
-	running           bool
-	runStart          time.Time
-	phase             string // thinking, writing or tool, as FreeHand's activity line names it
-	activeTool        string
-	expanded          bool // ctrl+o: every shell command, with its output
-	flash             string
-	flashUntil        time.Time
-	spinStop          chan struct{}
-	pending           time.Duration
-	input             []rune
-	cursor            int
-	scroll            int
-	maxScroll         int
-	history           []string
-	histIndex         int
-	quitArmed         time.Time
-	quit              bool
-	closed            bool
-	invalidate        func()
-	handle            *sdk.OverlayHandle
-	lastStream        time.Time
-	unsubWidth        func()
-	unsubInput        func()
-	unsubTheme        func()
-	width             int
-	height            int
-	dockRows          int
-	dockTimer         *time.Timer
-	resumeTimer       *time.Timer
-	wheelTimer        *time.Timer
-	wheelDelta        int
-	extensionCommands map[string]bool
-	hideForExtension  bool
-	hidden            bool // a host dialog owns the screen
-	dialogPending     bool // a slash command that opens a selector was submitted
-	uiPromptDepth     int  // host dialogs currently open over the overlay
-	mount             uint64
-	note              string
+	mu         sync.Mutex
+	ctx        sdk.Context
+	theme      sdk.UITheme
+	turns      []uiTurn
+	tools      map[string]uiToolState
+	streaming  *uiMessage
+	running    bool
+	runStart   time.Time
+	phase      string // thinking, writing or tool, as FreeHand's activity line names it
+	activeTool string
+	expanded   bool // ctrl+o: every shell command, with its output
+	flash      string
+	flashUntil time.Time
+	spinStop   chan struct{}
+	pending    time.Duration
+	input      []rune
+	cursor     int
+	scroll     int
+	maxScroll  int
+	history    []string
+	histIndex  int
+	quitArmed  time.Time
+	quit       bool
+	closed     bool
+	invalidate func()
+	handle     *sdk.OverlayHandle
+	lastStream time.Time
+	unsubWidth func()
+	unsubInput func()
+	unsubTheme func()
+	width      int
+	height     int
+	dockRows   int
+	dockTimer  *time.Timer
+	wheelTimer *time.Timer
+	wheelDelta int
+	// liveDock reads the rows the host's input dock takes; nil until startUI.
+	liveDock func() (int, error)
+	// dockFromHost records that the host has reported the dock, so the local
+	// estimate from the editor text stops overriding it.
+	dockFromHost bool
+	mount        uint64
+	note         string
 	// liveHeight reads the host's current height; nil until startUI sets it.
 	liveHeight func() int
 	// Render runs again for every host invalidation, including resizes and
@@ -163,11 +161,11 @@ func (s *state) startUI(ctx sdk.Context) {
 	}
 	u.ctx = ctx
 	setHighlightWake(u.touch)
-	u.loadExtensionCommands(ctx)
 	u.theme = ctx.UITheme()
 	u.width = ctx.Width()
 	u.height = ctx.Height()
 	u.liveHeight = ctx.Height
+	u.liveDock = ctx.DockHeight
 	u.loadTranscript(transcriptPath(ctx))
 	unsub, err := ctx.OnWidthChange(func(c sdk.Context, _ int) {
 		u.setSize(c)
@@ -191,19 +189,6 @@ func (s *state) startUI(ctx sdk.Context) {
 		}
 		u.mu.Lock()
 		active := u.handle != nil && !u.closed
-		resume := u.dialogPending
-		// A paste grows the editor after this listener returns. Keep the
-		// native editor on screen until the host has inserted the block and
-		// the dock has been measured; unhiding now paints the old frame over
-		// the first rows of the paste.
-		if resume && isBracketedPaste(data) {
-			if u.resumeTimer == nil {
-				u.resumeTimer = time.AfterFunc(uiPasteResume, u.finishResume)
-			}
-			resume = false
-		} else if resume {
-			u.dialogPending = false
-		}
 		u.mu.Unlock()
 		if !active {
 			return sdk.TerminalInputResult{}
@@ -212,48 +197,12 @@ func (s *state) startUI(ctx sdk.Context) {
 		// paste will add now, or the overlay renders one frame at its old
 		// height and paints over the first rows of the pasted block.
 		u.growDockForPaste(data)
-		if resume {
-			// The selector's keys never reach this listener, so the first
-			// chunk that does means it has closed.
-			u.setHidden(false)
-			u.touch()
-		}
 		// The host editor owns typing, and this handler runs before it sees
 		// the chunk. Re-measure the dock once it has: a prompt that wraps to
 		// another row must shrink the transcript by that row, and re-rendering
 		// here would measure the text from before the key.
 		u.scheduleDockRefresh()
 		switch {
-		case sdktui.MatchesKey(data, sdktui.Key.Enter):
-			// A native selector (/thinking, /model, …) is drawn in the editor
-			// slot, under this overlay, and reports no ui_prompt events. Hide
-			// for it now; the next chunk reaching this listener means it closed.
-			if text, err := u.ctx.GetEditorText(); err == nil {
-				native := slashOpensDialog(text)
-				extension := !native && u.opensExtensionDialog(text)
-				if native || extension {
-					u.mu.Lock()
-					u.dialogPending = true
-					u.hideForExtension = extension
-					u.mu.Unlock()
-					u.setHidden(true)
-				}
-			}
-		case sdktui.MatchesKey(data, sdktui.Key.Escape):
-			// Escape on an idle, empty editor opens the session tree in some
-			// bindings. Hide for it; if it only cleared input, the next key
-			// brings the overlay back.
-			u.mu.Lock()
-			idle := !u.running
-			u.mu.Unlock()
-			if idle {
-				if text, err := u.ctx.GetEditorText(); err == nil && strings.TrimSpace(text) == "" {
-					u.mu.Lock()
-					u.dialogPending = true
-					u.mu.Unlock()
-					u.setHidden(true)
-				}
-			}
 		case sdktui.MatchesKey(data, sdktui.Key.Ctrl("o")):
 			u.mu.Lock()
 			u.expanded = !u.expanded
@@ -298,15 +247,8 @@ func (s *state) startUI(ctx sdk.Context) {
 		clearHighlightCache()
 		u.mu.Lock()
 		u.theme = theme
-		resume := u.hideForExtension
 		u.mu.Unlock()
-		if resume {
-			// A theme selector changed the theme; it has closed, so bring
-			// the overlay back with the new palette.
-			u.resume()
-		} else {
-			u.touch()
-		}
+		u.touch()
 	}); err != nil {
 		u.mu.Lock()
 		u.note = "theme: " + err.Error()
@@ -342,14 +284,10 @@ func (u *uiState) run(s *state) {
 			OnHandle: func(h *sdk.OverlayHandle) {
 				u.mu.Lock()
 				current := u.mount == mount
-				hidden := u.hidden
 				if current {
 					u.handle = h
 				}
 				u.mu.Unlock()
-				if current && hidden {
-					_ = h.SetHidden(true)
-				}
 			},
 			OverlayOptions: &sdk.OverlayOptions{
 				Width:     sdk.OverlayPercent(100),
@@ -386,10 +324,6 @@ func (u *uiState) run(s *state) {
 	if u.dockTimer != nil {
 		u.dockTimer.Stop()
 		u.dockTimer = nil
-	}
-	if u.resumeTimer != nil {
-		u.resumeTimer.Stop()
-		u.resumeTimer = nil
 	}
 	if u.wheelTimer != nil {
 		u.wheelTimer.Stop()
@@ -437,7 +371,7 @@ func (c *overlayComponent) Render(width int) []string {
 		return nil
 	}
 	u := c.u
-	u.refreshLiveHeight()
+	u.refreshLiveGeometry()
 	u.mu.Lock()
 	if u.frameGen == u.gen && u.frameW == width && u.frameH == u.height && u.frameScroll == u.scroll {
 		out := append([]string(nil), u.frame...)
@@ -464,16 +398,49 @@ func (c *overlayComponent) Render(width int) []string {
 	return out
 }
 
-// refreshLiveHeight takes the host height on each render. The SDK records
-// height changes without notifying extensions, and only width changes have a
-// handler, so a height-only resize would otherwise draw the old size.
-func (u *uiState) refreshLiveHeight() {
-	if u.liveHeight == nil {
-		return
+// refreshLiveGeometry takes the terminal height and the dock height on each
+// render. The SDK records height changes without notifying extensions, so no
+// handler would draw a height-only resize, and the dock grows under a selector
+// or a wrapped prompt without the overlay hearing about it.
+func (u *uiState) refreshLiveGeometry() bool {
+	changed := false
+	if u.liveHeight != nil {
+		if h := heightOf(u.liveHeight); h > 0 && u.setLiveHeight(h) {
+			changed = true
+		}
 	}
-	if h := heightOf(u.liveHeight); h > 0 {
-		u.setLiveHeight(h)
+	if u.liveDock != nil {
+		if rows, ok := dockHeightOf(u.liveDock); ok && u.setDockRows(rows) {
+			changed = true
+		}
 	}
+	return changed
+}
+
+// dockHeightOf reads the host's dock height without letting a stale context,
+// or a host that cannot report it, panic the caller.
+func dockHeightOf(read func() (int, error)) (rows int, ok bool) {
+	defer func() { _ = recover() }()
+	rows, err := read()
+	return rows, err == nil
+}
+
+// setDockRows stores the host's dock height and invalidates the frame when it
+// changed. A reported dock is authoritative: the local estimate from the
+// editor text stops applying.
+func (u *uiState) setDockRows(rows int) bool {
+	if rows <= 0 { // the host reports 0 when it cannot describe the dock
+		return false
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.dockFromHost = true
+	if rows == u.dockRows {
+		return false
+	}
+	u.dockRows = rows
+	u.gen++
+	return true
 }
 
 // heightOf reads the host height without letting a stale context, such as one
@@ -519,7 +486,7 @@ func (u *uiState) sizeStep() bool {
 	if quit || read == nil {
 		return false
 	}
-	if h := heightOf(read); h > 0 && u.setLiveHeight(h) {
+	if u.refreshLiveGeometry() {
 		u.touch()
 	}
 	return true
@@ -598,66 +565,12 @@ func (c *overlayComponent) Dispose() {
 	c.u.mu.Unlock()
 }
 
-// setHidden steps the full-screen overlay aside while a host dialog, such as
-// the /thinking selector, owns the screen. Non-capturing keeps the keyboard,
-// but a full-screen overlay would still paint over the dialog.
-func (u *uiState) setHidden(hidden bool) {
-	u.mu.Lock()
-	u.hidden = hidden
-	handle := u.handle
-	u.mu.Unlock()
-	if handle != nil {
-		_ = handle.SetHidden(hidden)
-	}
-}
-
-// finishResume puts the overlay back after a paste that arrived while a
-// selector had it hidden. By now the host has inserted the paste and measured
-// the taller dock, so the restored frame ends above the editor.
-func (u *uiState) finishResume() {
-	u.mu.Lock()
-	u.resumeTimer = nil
-	pending := u.dialogPending
-	u.dialogPending = false
-	u.hideForExtension = false
-	u.mu.Unlock()
-	if pending {
-		u.setHidden(false)
-		u.touch()
-	}
-}
-
-// resumeNavigated shows the overlay after a tree navigation, at the bottom:
-// the tree restores the branch at its selected entry, and a scroll left from
-// the view before the menu would otherwise leave a gap under the transcript.
-func (u *uiState) resumeNavigated() {
+// scrollToTail drops any scroll offset, putting the view at the live tail.
+func (u *uiState) scrollToTail() {
 	u.mu.Lock()
 	u.scroll = 0
 	u.mu.Unlock()
-	u.resume()
-}
-
-// resume clears a pending selector and shows the overlay now, for a host
-// action that closed the selector without sending the listener a key.
-func (u *uiState) resume() {
-	u.mu.Lock()
-	pending := u.dialogPending
-	hidden := u.hidden
-	u.dialogPending = false
-	u.hideForExtension = false
-	if u.resumeTimer != nil {
-		u.resumeTimer.Stop()
-		u.resumeTimer = nil
-	}
-	if u.wheelTimer != nil {
-		u.wheelTimer.Stop()
-		u.wheelTimer = nil
-	}
-	u.mu.Unlock()
-	if pending || hidden {
-		u.setHidden(false)
-		u.touch()
-	}
+	u.touch()
 }
 
 func (u *uiState) touch() {
@@ -1484,8 +1397,11 @@ func (u *uiState) snapshot() *uiState {
 // the editor does instead of guessing a fixed height.
 func (u *uiState) measureDock(width int) bool {
 	u.mu.Lock()
-	height := u.height
+	height, fromHost := u.height, u.dockFromHost
 	u.mu.Unlock()
+	if fromHost {
+		return false
+	}
 	if width <= 0 || height <= 0 {
 		return false
 	}
@@ -1533,13 +1449,6 @@ func (u *uiState) refreshDock() {
 	}
 }
 
-// isBracketedPaste reports a bracketed paste, which the terminal delivers as
-// one chunk between the paste markers.
-func isBracketedPaste(data string) bool {
-	_, ok := bracketedPasteBody(data)
-	return ok
-}
-
 func bracketedPasteBody(data string) (string, bool) {
 	const open, close = "\x1b[200~", "\x1b[201~"
 	start := strings.Index(data, open)
@@ -1570,6 +1479,12 @@ func pasteDockRows(text, body string, width, height int) int {
 // growDockForPaste raises the dock for a paste before the host editor sees it.
 // The later measurement lowers it again if the block replaced existing text.
 func (u *uiState) growDockForPaste(data string) {
+	u.mu.Lock()
+	fromHost := u.dockFromHost
+	u.mu.Unlock()
+	if fromHost {
+		return
+	}
 	body, ok := bracketedPasteBody(data)
 	if !ok {
 		return
@@ -2907,97 +2822,6 @@ func isWordByte(b byte) bool {
 func osReadFile(path string) ([]byte, error)     { return os.ReadFile(path) }
 func jsonUnmarshal(data string, value any) error { return json.Unmarshal([]byte(data), value) }
 
-// uiPromptIsDialog reports a host dialog that draws over the transcript. A
-// "custom" prompt is another extension's full-screen component (including
-// this overlay): hiding for it would hide the UI at its own mount.
-var dialogCommands = map[string]bool{
-	"/thinking": true, "/model": true, "/settings": true, "/scoped-models": true,
-	"/resume": true, "/tree": true, "/fork": true, "/theme": true, "/login": true,
-}
-
-// slashOpensDialog reports a submitted slash command that opens a native
-// selector. Its keys are taken by the selector, not by extension listeners.
-//
-// Enter on a command the completion menu is still offering submits the
-// completed command, but this listener runs before the editor applies that
-// completion and so sees only the typed prefix ("/thin" for "/thinking").
-// Treat a bare prefix of a selector command as that command; otherwise the
-// selector opens under an overlay that never stepped aside.
-func slashOpensDialog(text string) bool {
-	fields := strings.Fields(strings.TrimSpace(text))
-	if len(fields) == 0 {
-		return false
-	}
-	command := strings.ToLower(fields[0])
-	if dialogCommands[command] {
-		return true
-	}
-	if len(fields) > 1 || len(command) < 2 || !strings.HasPrefix(command, "/") {
-		return false
-	}
-	for name := range dialogCommands {
-		if strings.HasPrefix(name, command) {
-			return true
-		}
-	}
-	return false
-}
-
-// loadExtensionCommands records the slash commands other extensions
-// registered. An extension command can open a selector through ctx.Select,
-// which reports no ui_prompt events to this extension, so the overlay has to
-// step aside for it on submission like a native selector.
-func (u *uiState) loadExtensionCommands(ctx sdk.Context) {
-	commands, err := ctx.GetCommands()
-	if err != nil {
-		return
-	}
-	set := map[string]bool{}
-	for _, command := range commands {
-		if command.Source != "extension" {
-			continue
-		}
-		name := strings.ToLower(strings.TrimPrefix(command.Name, "/"))
-		if name != "" {
-			set["/"+name] = true
-		}
-	}
-	u.mu.Lock()
-	u.extensionCommands = set
-	u.mu.Unlock()
-}
-
-// opensExtensionDialog reports a bare extension command that may open a
-// selector. A command with arguments is a subcommand (such as
-// "tokyo-night list") and is left to print its result.
-func (u *uiState) opensExtensionDialog(text string) bool {
-	fields := strings.Fields(strings.TrimSpace(text))
-	if len(fields) != 1 {
-		return false
-	}
-	command := strings.ToLower(fields[0])
-	if len(command) < 2 || !strings.HasPrefix(command, "/") {
-		return false
-	}
-	u.mu.Lock()
-	commands := u.extensionCommands
-	u.mu.Unlock()
-	for name := range commands {
-		if name == command || strings.HasPrefix(name, command) {
-			return true
-		}
-	}
-	return false
-}
-
-func uiPromptIsDialog(data map[string]any) bool {
-	switch stringValue(data["kind"]) {
-	case "select", "confirm", "input", "editor":
-		return true
-	}
-	return false
-}
-
 // ---------- events ----------
 
 func registerUIEvents(e *sdk.Extension, s *state) {
@@ -3107,40 +2931,6 @@ func registerUIEvents(e *sdk.Extension, s *state) {
 		s.installFooter(ctx)
 		if s.ui != nil {
 			s.ui.touch()
-		}
-		return nil, nil
-	})
-	e.OnEvent(sdk.EventUIPromptStart, func(_ sdk.Context, data map[string]any) (any, error) {
-		// The full-screen overlay is itself a blocking custom prompt. Only a
-		// host dialog (select, confirm, input, editor) needs the screen.
-		if uiPromptIsDialog(data) {
-			if u := s.ui; u != nil {
-				u.mu.Lock()
-				u.dialogPending = true
-				u.uiPromptDepth++
-				u.mu.Unlock()
-				u.setHidden(true)
-			}
-		}
-		return nil, nil
-	})
-	e.OnEvent(sdk.EventUIPromptEnd, func(ctx sdk.Context, data map[string]any) (any, error) {
-		if uiPromptIsDialog(data) {
-			if u := s.ui; u != nil {
-				u.mu.Lock()
-				if u.uiPromptDepth > 0 {
-					u.uiPromptDepth--
-				}
-				open := u.uiPromptDepth > 0
-				if !open {
-					u.dialogPending = false
-				}
-				u.mu.Unlock()
-				if !open {
-					u.setHidden(false)
-					u.touch()
-				}
-			}
 		}
 		return nil, nil
 	})

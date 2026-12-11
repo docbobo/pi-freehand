@@ -282,20 +282,22 @@ source checkout and writes a launcher that runs the selected Piglet by path
 (`freehand-gc.yaml`, `freehand-opencode.yaml`, or `freehand.yaml`);
 `--format image` needs `pig setup container`.
 
-### Native selector patch
+### Dock height patch
 
 PiG 0.9.0 draws its native editor-slot selectors (`/model`, `/thinking`,
-`/settings`, `/tree`, `/login`, …) without reporting `ui_prompt_start` and
-`ui_prompt_end`. A full-screen extension overlay cannot tell when one opens or
-closes, which is why older revisions carried a hardcoded command list and
-resumed on the next key.
+`/settings`, `/tree`, `/login`, …) in the input dock, below the transcript, and
+never tells an extension how tall that dock is. A full-screen overlay has to
+leave those rows free; without a report it estimated the dock from the editor
+text, which is still the prompt's text while a selector owns the slot, and so it
+painted over the selector — or stepped aside, uncovering PiG's transcript.
 
-`patches/pig-native-selector-prompts.patch` makes every native editor-slot
-selector report those events. `make` applies it to `PIG_SOURCE_ROOT`
-(idempotently, via `scripts/patch-pig.sh`), and the release workflow applies it
-to its PiG checkout before building. The `freehand` extension then steps aside
-on `ui_prompt_start` and returns on `ui_prompt_end` for every selector, without
-a per-command list.
+`patches/pig-native-selector-prompts.patch` gives the host a `ui.getDockHeight`
+call (terminal rows minus the transcript viewport) and also reports native
+selectors through `ui_prompt_start`/`ui_prompt_end`. `make` applies it to
+`PIG_SOURCE_ROOT` (idempotently, via `scripts/patch-pig.sh`), and the release
+workflow applies it to its PiG checkout before building. The `freehand`
+extension polls the dock height and always ends its frame above it, so it never
+hides — not for `/tree`, not for a cancelled selector, not for a paste.
 
 ### Checksums
 
