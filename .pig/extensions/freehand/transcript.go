@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -72,6 +73,9 @@ type state struct {
 	lastContextTokens *float64
 	contextEst        *float64
 	bash              *bashRun
+	// arrow is the accent-colored "› " the prompt card starts with, captured
+	// from the theme the footer last saw.
+	arrow atomic.Value
 }
 
 func (s *state) reset() {

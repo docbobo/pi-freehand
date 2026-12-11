@@ -87,6 +87,7 @@ func (s *state) installFooter(ctx sdk.Context) {
 	}
 	snapshot := s.footerSnapshot(ctx)
 	theme := ctx.UITheme()
+	s.arrow.Store(theme.Fg("accent", "› "))
 	_ = ctx.SetFooterRenderer(func(width int) []string {
 		return []string{renderFooter(width, snapshot, theme)}
 	})

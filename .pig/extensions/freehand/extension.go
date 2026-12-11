@@ -3,12 +3,36 @@ package freehand
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
 )
 
 const extensionName = "freehand"
+
+// promptArrow puts the editor's accent "› " in front of the prompt card's
+// first line. It skips messages that start with Markdown structure, where a
+// prefix would change what the line means (a heading, list item, quote, code
+// fence or table).
+func (s *state) promptArrow(markdown string, _ sdk.MarkdownTransformContext) string {
+	arrow, _ := s.arrow.Load().(string)
+	if markdown == "" || arrow == "" {
+		return markdown
+	}
+	trimmed := strings.TrimLeft(markdown, " \t\r\n")
+	if trimmed == "" {
+		return markdown
+	}
+	switch trimmed[0] {
+	case '#', '>', '-', '*', '+', '`', '|':
+		return markdown
+	}
+	if len(trimmed) > 1 && trimmed[0] >= '0' && trimmed[0] <= '9' && (trimmed[1] == '.' || trimmed[1] == ')') {
+		return markdown
+	}
+	return markdown[:len(markdown)-len(trimmed)] + arrow + trimmed
+}
 
 // Extension is the conventional PiG Go factory.
 //
@@ -23,6 +47,7 @@ func Extension() *sdk.Extension {
 	s := &state{bash: newBashRun()}
 	e.RegisterTool(bashToolDefinition())
 	s.bash.install(e)
+	e.MarkdownTransformer(s.promptArrow, sdk.MarkdownTransformerOptions{MessageTypes: []string{"user"}})
 
 	e.OnSessionStart(func(ctx sdk.Context, _ map[string]any) (any, error) {
 		s.startedAt = time.Now()

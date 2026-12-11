@@ -62,6 +62,7 @@ pig -ne --approve -e .pig/extensions/freehand -p "Your prompt"
 | compaction off | `compaction.enabled: false`; PiG keeps its last-resort summarize |
 | per-turn meter | a `[harness] turn N \| context … \| total in … (cached …) out … \| $… \| … min elapsed` line written into the transcript at `turn_end`; the context figure is the token count of the request that just ran, or — right after an edit is adopted — a size-scaled estimate of the edited transcript, as in upstream (`agent.py:409`, `1044`) |
 | one-line footer | `footer.go` installs PiG's `setFooter` renderer: model · effort on the left, then the context bar and cost on the right |
+| one-row prompt card | a `MarkdownTransformer` for user messages puts an accent `› ` in front of the prompt (skipped when the text starts with Markdown structure); the PiG checkout is patched locally in `tui/user_message_block.go` to bold the prompt and drop its blank row above and below |
 | folded shell cards | `bash_render.go` installs `renderShell: self` renderers for `bash`: a running card shows its `$ command` in accent, a finished card keeps only that command line in dim, and the last finished card of the turn also draws the FreeHand summary line; `Ctrl+O` expands the cards to commands and output. The host's highlighter (`sdk.HighlightCode`) colors the command as shell and output as the language in the call's optional `lang`, else one guessed from the command; highlighted lines are cached, and `mdCodeBlock` color is the fallback |
 
 ## The transcript
