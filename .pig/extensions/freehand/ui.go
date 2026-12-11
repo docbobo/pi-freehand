@@ -83,41 +83,42 @@ type uiToolState struct {
 }
 
 type uiState struct {
-	mu         sync.Mutex
-	ctx        sdk.Context
-	theme      sdk.UITheme
-	turns      []uiTurn
-	tools      map[string]uiToolState
-	streaming  *uiMessage
-	running    bool
-	runStart   time.Time
-	phase      string // thinking, writing or tool, as FreeHand's activity line names it
-	activeTool string
-	expanded   bool // ctrl+o: every shell command, with its output
-	flash      string
-	flashUntil time.Time
-	spinStop   chan struct{}
-	pending    time.Duration
-	input      []rune
-	cursor     int
-	scroll     int
-	history    []string
-	histIndex  int
-	quitArmed  time.Time
-	quit       bool
-	closed     bool
-	invalidate func()
-	handle     *sdk.OverlayHandle
-	lastStream time.Time
-	unsubWidth func()
-	unsubInput func()
-	width      int
-	height     int
-	dockRows   int
-	dockTimer  *time.Timer
-	hidden     bool // a host dialog owns the screen
-	mount      uint64
-	note       string
+	mu            sync.Mutex
+	ctx           sdk.Context
+	theme         sdk.UITheme
+	turns         []uiTurn
+	tools         map[string]uiToolState
+	streaming     *uiMessage
+	running       bool
+	runStart      time.Time
+	phase         string // thinking, writing or tool, as FreeHand's activity line names it
+	activeTool    string
+	expanded      bool // ctrl+o: every shell command, with its output
+	flash         string
+	flashUntil    time.Time
+	spinStop      chan struct{}
+	pending       time.Duration
+	input         []rune
+	cursor        int
+	scroll        int
+	history       []string
+	histIndex     int
+	quitArmed     time.Time
+	quit          bool
+	closed        bool
+	invalidate    func()
+	handle        *sdk.OverlayHandle
+	lastStream    time.Time
+	unsubWidth    func()
+	unsubInput    func()
+	width         int
+	height        int
+	dockRows      int
+	dockTimer     *time.Timer
+	hidden        bool // a host dialog owns the screen
+	dialogPending bool // a slash command that opens a selector was submitted
+	mount         uint64
+	note          string
 	// Render runs again for every host invalidation, including resizes and
 	// theme changes. Keep the last frame so a quiet overlay costs a slice copy,
 	// not a rebuild of the whole conversation.
@@ -165,9 +166,19 @@ func (s *state) startUI(ctx sdk.Context) {
 	if unsub, err := ctx.OnTerminalInput(func(data string) sdk.TerminalInputResult {
 		u.mu.Lock()
 		active := u.handle != nil && !u.closed
+		resume := u.dialogPending
+		if resume {
+			u.dialogPending = false
+		}
 		u.mu.Unlock()
 		if !active {
 			return sdk.TerminalInputResult{}
+		}
+		if resume {
+			// The selector's keys never reach this listener, so the first
+			// chunk that does means it has closed.
+			u.setHidden(false)
+			u.touch()
 		}
 		// The host editor owns typing, and this handler runs before it sees
 		// the chunk. Re-measure the dock once it has: a prompt that wraps to
@@ -175,6 +186,16 @@ func (s *state) startUI(ctx sdk.Context) {
 		// here would measure the text from before the key.
 		u.scheduleDockRefresh()
 		switch {
+		case data == "\r" || data == "\n":
+			// A native selector (/thinking, /model, …) is drawn in the editor
+			// slot, under this overlay, and reports no ui_prompt events. Hide
+			// for it now; the next chunk reaching this listener means it closed.
+			if text, err := u.ctx.GetEditorText(); err == nil && slashOpensDialog(text) {
+				u.mu.Lock()
+				u.dialogPending = true
+				u.mu.Unlock()
+				u.setHidden(true)
+			}
 		case sdktui.MatchesKey(data, sdktui.Key.Ctrl("o")):
 			u.mu.Lock()
 			u.expanded = !u.expanded
@@ -1122,6 +1143,20 @@ func (u *uiState) scrollUp(n int) {
 
 func (u *uiState) scrollDown(n int) {
 	u.scroll = max(0, u.scroll-n)
+}
+
+// scrollBy scrolls the transcript and redraws. It is called from an extension
+// shortcut, which PiG runs before the alternate screen's PageUp/PageDown
+// viewport listener can take the key and scroll PiG's own transcript.
+func (u *uiState) scrollBy(n int) {
+	u.mu.Lock()
+	if n > 0 {
+		u.scrollUp(n)
+	} else {
+		u.scrollDown(-n)
+	}
+	u.touchLocked()
+	u.mu.Unlock()
 }
 
 // ---------- rendering ----------
@@ -2165,6 +2200,32 @@ func isWordByte(b byte) bool {
 func osReadFile(path string) ([]byte, error)     { return os.ReadFile(path) }
 func jsonUnmarshal(data string, value any) error { return json.Unmarshal([]byte(data), value) }
 
+// uiPromptIsDialog reports a host dialog that draws over the transcript. A
+// "custom" prompt is another extension's full-screen component (including
+// this overlay): hiding for it would hide the UI at its own mount.
+var dialogCommands = map[string]bool{
+	"/thinking": true, "/model": true, "/settings": true, "/scoped-models": true,
+	"/resume": true, "/tree": true, "/fork": true, "/theme": true, "/login": true,
+}
+
+// slashOpensDialog reports a submitted slash command that opens a native
+// selector. Its keys are taken by the selector, not by extension listeners.
+func slashOpensDialog(text string) bool {
+	fields := strings.Fields(strings.TrimSpace(text))
+	if len(fields) == 0 {
+		return false
+	}
+	return dialogCommands[strings.ToLower(fields[0])]
+}
+
+func uiPromptIsDialog(data map[string]any) bool {
+	switch stringValue(data["kind"]) {
+	case "select", "confirm", "input", "editor":
+		return true
+	}
+	return false
+}
+
 // ---------- events ----------
 
 func registerUIEvents(e *sdk.Extension, s *state) {
@@ -2277,16 +2338,22 @@ func registerUIEvents(e *sdk.Extension, s *state) {
 		}
 		return nil, nil
 	})
-	e.OnEvent(sdk.EventUIPromptStart, func(_ sdk.Context, _ map[string]any) (any, error) {
-		if u := s.ui; u != nil {
-			u.setHidden(true)
+	e.OnEvent(sdk.EventUIPromptStart, func(_ sdk.Context, data map[string]any) (any, error) {
+		// The full-screen overlay is itself a blocking custom prompt. Only a
+		// host dialog (select, confirm, input, editor) needs the screen.
+		if uiPromptIsDialog(data) {
+			if u := s.ui; u != nil {
+				u.setHidden(true)
+			}
 		}
 		return nil, nil
 	})
-	e.OnEvent(sdk.EventUIPromptEnd, func(ctx sdk.Context, _ map[string]any) (any, error) {
-		if u := s.ui; u != nil {
-			u.setHidden(false)
-			u.touch()
+	e.OnEvent(sdk.EventUIPromptEnd, func(ctx sdk.Context, data map[string]any) (any, error) {
+		if uiPromptIsDialog(data) {
+			if u := s.ui; u != nil {
+				u.setHidden(false)
+				u.touch()
+			}
 		}
 		return nil, nil
 	})

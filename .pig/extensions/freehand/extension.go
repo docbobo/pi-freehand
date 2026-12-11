@@ -24,6 +24,22 @@ func Extension() *sdk.Extension {
 	e.RegisterTool(bashToolDefinition())
 	registerUIEvents(e, s)
 
+	// PageUp/PageDown are extension shortcuts, not raw terminal listeners:
+	// PiG handles the alternate screen's viewport keys before raw listeners,
+	// so PageUp would otherwise scroll PiG's transcript and expose its UI.
+	e.Shortcut("pageUp", "Scroll the FreeHand transcript up", func(sdk.Context) error {
+		if s.ui != nil {
+			s.ui.scrollBy(10)
+		}
+		return nil
+	})
+	e.Shortcut("pageDown", "Scroll the FreeHand transcript down", func(sdk.Context) error {
+		if s.ui != nil {
+			s.ui.scrollBy(-10)
+		}
+		return nil
+	})
+
 	e.OnSessionStart(func(ctx sdk.Context, _ map[string]any) (any, error) {
 		s.startedAt = time.Now()
 		s.reset()

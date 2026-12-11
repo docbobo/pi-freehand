@@ -112,7 +112,11 @@ The overlay does not capture the keyboard. PiG's editor keeps the rows at the
 bottom and owns typing, Enter, history, paste and slash commands, so a paste
 travels the ordinary input path instead of the overlay's focused-input queue.
 When a slash command opens a host dialog (`/thinking`, `/model`, …), the overlay
-steps aside so the dialog and its list are visible, then returns when it ends.
+steps aside so the dialog and its list are visible. Extension dialogs report
+their start and end; a native selector is detected from the submitted
+`/thinking`, `/model`, `/settings`, `/resume`, `/tree`, `/fork`, `/scoped-models`,
+`/theme` or `/login` command, and the next key that reaches the overlay means
+the selector has closed.
 If PiG still closes the overlay because that queue fills, the extension mounts
 it again on a fresh queue with its state intact instead of dropping back to
 PiG's transcript.

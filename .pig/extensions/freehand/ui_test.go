@@ -664,3 +664,16 @@ func TestOtherHarnessNotesDoNotClaimAnEdit(t *testing.T) {
 		t.Fatalf("generic note is labelled as a context edit:\n%s", lines)
 	}
 }
+
+func TestSlashDialogCommandsAreRecognized(t *testing.T) {
+	for _, text := range []string{"/thinking", "/model gpt", " /settings", "/tree"} {
+		if !slashOpensDialog(text) {
+			t.Errorf("%q was not recognized as a dialog command", text)
+		}
+	}
+	for _, text := range []string{"", "hello", "/help", "/thinkingx"} {
+		if slashOpensDialog(text) {
+			t.Errorf("%q was mistaken for a dialog command", text)
+		}
+	}
+}
