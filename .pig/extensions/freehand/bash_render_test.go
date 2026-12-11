@@ -66,14 +66,16 @@ func TestBashRenderCollapsesFinishedCalls(t *testing.T) {
 		t.Fatalf("running call = %v", lines)
 	}
 	b.end("a", false)
-	if lines := b.callLines(sdk.UITheme{}, 80, 0, "a", "rg foo", false); len(lines) != 1 || !strings.Contains(lines[0], "rg foo") {
-		t.Fatalf("finished collapsed call = %v, want one command line", lines)
+	if lines := b.callLines(sdk.UITheme{}, 80, 0, "a", "rg foo", false); len(lines) != 0 {
+		t.Fatalf("finished collapsed call = %v, want the summary card to draw it", lines)
 	}
 	if lines := b.callLines(sdk.UITheme{}, 80, 0, "a", "rg foo", true); len(lines) != 1 {
 		t.Fatalf("expanded call = %v", lines)
 	}
-	if lines := b.resultLines(sdk.UITheme{}, 80, 0, "a", "rg foo", "", nil, false); len(lines) != 1 || !strings.Contains(lines[0], "Searched for 1 pattern") {
-		t.Fatalf("summary result = %v", lines)
+	if lines := b.resultLines(sdk.UITheme{}, 80, 0, "a", "rg foo", "", nil, false); len(lines) != 2 ||
+		!strings.Contains(lines[0], "rg foo") || !strings.Contains(lines[0], bashPipe) ||
+		!strings.Contains(lines[1], "Searched for 1 pattern") || !strings.Contains(lines[1], bashElbow+" ") || !strings.Contains(lines[1], "\u2713") {
+		t.Fatalf("summary block = %v, want the command under the pipe and the elbow and tick", lines)
 	}
 	empty := b.resultLines(sdk.UITheme{}, 80, 0, "b", "cat x", "", nil, false)
 	if len(empty) != 0 {
@@ -141,10 +143,10 @@ func TestBashRunGroupsTurns(t *testing.T) {
 	if !b.summaryCard("a") || !b.summaryCard("b") {
 		t.Fatal("a new turn moved the earlier turn's summary")
 	}
-	if lines := b.resultLines(sdk.UITheme{}, 100, 0, "a", "ls", "", nil, false); len(lines) != 1 || !strings.Contains(lines[0], "Listed 1 directory") {
+	if lines := b.resultLines(sdk.UITheme{}, 100, 0, "a", "ls", "", nil, false); len(lines) != 2 || !strings.Contains(lines[1], "Listed 1 directory") {
 		t.Fatalf("first turn summary = %v", lines)
 	}
-	if lines := b.resultLines(sdk.UITheme{}, 100, 0, "b", "rg x", "", nil, false); len(lines) != 1 || !strings.Contains(lines[0], "Searched for 1 pattern") {
+	if lines := b.resultLines(sdk.UITheme{}, 100, 0, "b", "rg x", "", nil, false); len(lines) != 2 || !strings.Contains(lines[1], "Searched for 1 pattern") {
 		t.Fatalf("second turn summary = %v", lines)
 	}
 }

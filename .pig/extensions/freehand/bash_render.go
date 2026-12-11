@@ -161,6 +161,23 @@ func (b *bashRun) turnSummary(id string) (commands []string, failed int, active 
 	return commands, failed, active
 }
 
+// turnCalls returns the turn's bash calls in order.
+func (b *bashRun) turnCalls(id string) []*bashCall {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	call := b.byID[id]
+	if call == nil {
+		return nil
+	}
+	out := make([]*bashCall, 0, len(b.calls))
+	for _, c := range b.calls {
+		if c.turn == call.turn {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // command returns the card's command.
 func (b *bashRun) command(id string) string {
 	b.mu.Lock()
@@ -253,27 +270,20 @@ func (b *bashRun) callLines(theme sdk.UITheme, width, pad int, id, command strin
 	b.mu.Lock()
 	call := b.byID[id]
 	b.mu.Unlock()
-	done := false
 	if call != nil {
 		command = call.command
-		done = call.done
+		if call.done && !expanded {
+			// The turn's last finished card draws every finished command in
+			// one block, so the cards before it draw nothing: a card of its
+			// own would leave a blank row between each command.
+			return nil
+		}
 	}
 	if command == "" {
 		return nil
 	}
-	// A finished command stays as one dim line, so the run is scannable
-	// without Ctrl+O; the output only comes back in the expanded view.
-	token := "accent"
-	if done && !expanded {
-		token = "dim"
-	}
-	line := ""
-	if highlighted := b.highlighted("cmd:"+id, theme.Name, command, "bash"); len(highlighted) > 0 {
-		line = theme.Fg(token, "$ ") + highlighted[0]
-	} else {
-		line = theme.Fg(token, "$ ") + strings.TrimSpace(strings.SplitN(command, "\n", 2)[0])
-	}
-	return []string{padding(pad) + sdktui.TruncateToWidth(line, max(1, width-pad), "", false)}
+	line := b.commandLine(theme, width, pad, "cmd:"+id, command, "accent")
+	return []string{line}
 }
 
 // resultLines draws the output only when expanded, and the turn's summary when
@@ -288,17 +298,45 @@ func (b *bashRun) resultLines(theme sdk.UITheme, width, pad int, id, command, la
 	if !b.summaryCard(id) {
 		return nil
 	}
+	var out []string
+	for _, call := range b.turnCalls(id) {
+		if !call.done {
+			continue // a running card draws its own line
+		}
+		out = append(out, b.commandLine(theme, width, pad, "blk:"+call.id, call.command, "dim"))
+	}
 	commands, failed, active := b.turnSummary(id)
 	text := bashSummaryText(commands, failed, active)
 	if text == "" {
 		return nil
 	}
-	lines := sdktui.WrapTextWithAnsi(text, max(1, width-pad))
-	out := make([]string, 0, len(lines))
-	for _, line := range lines {
-		out = append(out, padding(pad)+line)
+	// The turn closes with a dim elbow, a green tick and, when anything
+	// failed, the failed count in the error color.
+	mark := padding(pad) + theme.Fg("dim", bashElbow) + " " + theme.Fg("success", "\u2713") + " "
+	if idx := strings.LastIndex(text, " \u00b7 "); idx >= 0 && strings.HasSuffix(text, " failed") {
+		text = text[:idx] + theme.Fg("dim", " \u00b7 ") + theme.Fg("error", text[idx+3:])
+	}
+	lines := sdktui.WrapTextWithAnsi(text, max(1, width-sdktui.VisibleWidth(mark)))
+	for i, line := range lines {
+		if i == 0 {
+			out = append(out, mark+line)
+			continue
+		}
+		out = append(out, strings.Repeat(" ", sdktui.VisibleWidth(mark))+line)
 	}
 	return out
+}
+
+// commandLine is "│  $ command", syntax-highlighted, cut to the width.
+func (b *bashRun) commandLine(theme sdk.UITheme, width, pad int, key, command, token string) string {
+	commandText := ""
+	if highlighted := b.highlighted(key, theme.Name, command, "bash"); len(highlighted) > 0 {
+		commandText = highlighted[0]
+	} else {
+		commandText = strings.TrimSpace(strings.SplitN(command, "\n", 2)[0])
+	}
+	line := padding(pad) + theme.Fg("dim", bashPipe) + "  " + theme.Fg(token, "$ ") + commandText
+	return sdktui.TruncateToWidth(line, width, "", false)
 }
 
 func bashResultText(content []map[string]any) string {
@@ -385,6 +423,13 @@ func isDigits(s string) bool {
 	}
 	return true
 }
+
+// The lines hang off a tree mark, as in FreeHand's thread: commands under a
+// dim "│", the turn's summary closing it with "╰─ ✓".
+const (
+	bashPipe = "\u2502"
+	bashElbow = "\u2570\u2500"
+)
 
 func itoa(n int) string { return strconv.Itoa(n) }
 
