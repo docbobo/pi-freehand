@@ -243,7 +243,8 @@ func (b *bashRun) renderResult(ctx sdk.Context, result sdk.ToolRenderResult, opt
 	b.remember(id, render.Invalidate)
 	expanded := options.Expanded || render.Expanded
 	command := stringValue(render.Args["command"])
-	return b.resultLines(ctx.UITheme(), width, render.OutputPad, id, command, result.Content, expanded), nil
+	lang := strings.ToLower(strings.TrimSpace(stringValue(render.Args["lang"])))
+	return b.resultLines(ctx.UITheme(), width, render.OutputPad, id, command, lang, result.Content, expanded), nil
 }
 
 // callLines draws the running card's command. A finished card draws nothing
@@ -272,12 +273,12 @@ func (b *bashRun) callLines(theme sdk.UITheme, width, pad int, id, command strin
 
 // resultLines draws the output only when expanded, and the turn's summary when
 // this is the turn's last finished card.
-func (b *bashRun) resultLines(theme sdk.UITheme, width, pad int, id, command string, content []map[string]any, expanded bool) []string {
+func (b *bashRun) resultLines(theme sdk.UITheme, width, pad int, id, command, lang string, content []map[string]any, expanded bool) []string {
 	if expanded {
 		if command == "" {
 			command = b.command(id)
 		}
-		return b.outputLines(theme, width, pad, id, command, content)
+		return b.outputLines(theme, width, pad, id, command, lang, content)
 	}
 	if !b.summaryCard(id) {
 		return nil
@@ -311,12 +312,15 @@ func bashResultText(content []map[string]any) string {
 
 // outputLines draws the result. The language comes from the command: a file
 // the command read, a diff, JSON from jq. Anything else stays plain.
-func (b *bashRun) outputLines(theme sdk.UITheme, width, pad int, id, command string, content []map[string]any) []string {
+func (b *bashRun) outputLines(theme sdk.UITheme, width, pad int, id, command, lang string, content []map[string]any) []string {
 	body := strings.TrimRight(strings.ReplaceAll(bashResultText(content), "\r\n", "\n"), "\n")
 	if strings.TrimSpace(body) == "" {
 		return nil
 	}
-	lines := b.highlighted("out:"+id, theme.Name, body, bashOutputLanguage(command))
+	if lang == "" {
+		lang = bashOutputLanguage(command)
+	}
+	lines := b.highlighted("out:"+id, theme.Name, body, lang)
 	if len(lines) == 0 {
 		lines = strings.Split(strings.ReplaceAll(body, "\t", "   "), "\n")
 	}

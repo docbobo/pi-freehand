@@ -72,14 +72,14 @@ func TestBashRenderCollapsesFinishedCalls(t *testing.T) {
 	if lines := b.callLines(sdk.UITheme{}, 80, 0, "a", "rg foo", true); len(lines) != 1 {
 		t.Fatalf("expanded call = %v", lines)
 	}
-	if lines := b.resultLines(sdk.UITheme{}, 80, 0, "a", "rg foo", nil, false); len(lines) != 1 || !strings.Contains(lines[0], "Searched for 1 pattern") {
+	if lines := b.resultLines(sdk.UITheme{}, 80, 0, "a", "rg foo", "", nil, false); len(lines) != 1 || !strings.Contains(lines[0], "Searched for 1 pattern") {
 		t.Fatalf("summary result = %v", lines)
 	}
-	empty := b.resultLines(sdk.UITheme{}, 80, 0, "b", "cat x", nil, false)
+	empty := b.resultLines(sdk.UITheme{}, 80, 0, "b", "cat x", "", nil, false)
 	if len(empty) != 0 {
 		t.Fatalf("unknown card drew %v", empty)
 	}
-	output := b.resultLines(sdk.UITheme{}, 80, 0, "a", "rg foo", []map[string]any{{"type": "text", "text": "out\nmore"}}, true)
+	output := b.resultLines(sdk.UITheme{}, 80, 0, "a", "rg foo", "", []map[string]any{{"type": "text", "text": "out\nmore"}}, true)
 	if len(output) != 2 || !strings.Contains(output[1], "more") {
 		t.Fatalf("expanded output = %v", output)
 	}
@@ -123,6 +123,14 @@ func TestBashHighlightIsCached(t *testing.T) {
 	}
 }
 
+func TestBashOutputLanguageOverride(t *testing.T) {
+	b := newBashRun()
+	lines := b.resultLines(sdk.UITheme{}, 80, 0, "a", "ls", "json", []map[string]any{{"type": "text", "text": "{\"a\": 1}"}}, true)
+	if len(lines) != 1 || !strings.Contains(lines[0], "\"a\"") {
+		t.Fatalf("highlighted json = %v", lines)
+	}
+}
+
 func TestBashRunGroupsTurns(t *testing.T) {
 	b := newBashRun()
 	b.start("a", "ls")
@@ -133,10 +141,10 @@ func TestBashRunGroupsTurns(t *testing.T) {
 	if !b.summaryCard("a") || !b.summaryCard("b") {
 		t.Fatal("a new turn moved the earlier turn's summary")
 	}
-	if lines := b.resultLines(sdk.UITheme{}, 100, 0, "a", "ls", nil, false); len(lines) != 1 || !strings.Contains(lines[0], "Listed 1 directory") {
+	if lines := b.resultLines(sdk.UITheme{}, 100, 0, "a", "ls", "", nil, false); len(lines) != 1 || !strings.Contains(lines[0], "Listed 1 directory") {
 		t.Fatalf("first turn summary = %v", lines)
 	}
-	if lines := b.resultLines(sdk.UITheme{}, 100, 0, "b", "rg x", nil, false); len(lines) != 1 || !strings.Contains(lines[0], "Searched for 1 pattern") {
+	if lines := b.resultLines(sdk.UITheme{}, 100, 0, "b", "rg x", "", nil, false); len(lines) != 1 || !strings.Contains(lines[0], "Searched for 1 pattern") {
 		t.Fatalf("second turn summary = %v", lines)
 	}
 }
