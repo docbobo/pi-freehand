@@ -123,7 +123,9 @@ func (w *workingLine) draw(ctx sdk.Context) {
 	theme := ctx.UITheme()
 	line := theme.Fg("accent", frame) + " " + label +
 		theme.Fg("dim", "  "+workingElapsed(elapsed)+" · ↓ "+itoa(tokens)+" tokens · esc to interrupt")
-	_ = ctx.SetWidget(workingKey, []string{theme.Fg("dim", " ┆"), " " + line})
+	// The widget is padded horizontally like a transcript row, so the rows
+	// carry no leading space of their own; the tree blocks have the same pad.
+	_ = ctx.SetWidget(workingKey, []string{theme.Fg("dim", "┆"), line})
 }
 
 func workingElapsed(d time.Duration) string {
