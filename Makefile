@@ -62,6 +62,7 @@ check:
 		echo "no signing key at $(PIGLET_KEY); run: pig piglet keygen $(PIGLET_KEY)" >&2; \
 		exit 1; \
 	}
+	@PIG_SOURCE_ROOT="$(PIG_SOURCE_ROOT)" scripts/patch-pig.sh
 
 sync:
 	@scripts/sync-extensions.sh

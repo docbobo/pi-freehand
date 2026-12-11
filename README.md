@@ -51,6 +51,8 @@ pig -ne --approve -e .pig/extensions/freehand -p "Your prompt"
 | `.pig/freehand/config.json` | optional: `bash_timeout_s` (default 120), `tool_output_max_chars` (default 40000) |
 | `scripts/test.sh` | runs the Go tests of every extension that has them against the SDK staged by `pig` |
 | `scripts/sync-extensions.sh` | re-copies `../pig-extensions/{prompt-arrow,tokyo-night,opencode-console}` and `../gc-hooks/.pig/extensions/gc-hooks` into `.pig/extensions/`, then validates the Piglets |
+| `scripts/patch-pig.sh` | applies `patches/pig-native-selector-prompts.patch` to `PIG_SOURCE_ROOT` idempotently |
+| `patches/pig-native-selector-prompts.patch` | makes PiG native editor-slot selectors report `ui_prompt_start`/`ui_prompt_end` |
 | `.pig/extensions/gc-hooks/` | native port of Gas City's `.pi/extensions/gc-hooks.js` |
 | `.pig/extensions/opencode-console/` | native port of OpenCode Console |
 | `freehand-base.yaml` | shared source: prompt, `bash` plus a `codemode` scope entry over it, no discovery, Tokyo Night themes |
@@ -279,6 +281,21 @@ because `pig piglet build` refuses to overwrite. `--format script` needs no
 source checkout and writes a launcher that runs the selected Piglet by path
 (`freehand-gc.yaml`, `freehand-opencode.yaml`, or `freehand.yaml`);
 `--format image` needs `pig setup container`.
+
+### Native selector patch
+
+PiG 0.9.0 draws its native editor-slot selectors (`/model`, `/thinking`,
+`/settings`, `/tree`, `/login`, …) without reporting `ui_prompt_start` and
+`ui_prompt_end`. A full-screen extension overlay cannot tell when one opens or
+closes, which is why older revisions carried a hardcoded command list and
+resumed on the next key.
+
+`patches/pig-native-selector-prompts.patch` makes every native editor-slot
+selector report those events. `make` applies it to `PIG_SOURCE_ROOT`
+(idempotently, via `scripts/patch-pig.sh`), and the release workflow applies it
+to its PiG checkout before building. The `freehand` extension then steps aside
+on `ui_prompt_start` and returns on `ui_prompt_end` for every selector, without
+a per-command list.
 
 ### Checksums
 

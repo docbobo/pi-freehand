@@ -129,6 +129,7 @@ type uiState struct {
 	hideForExtension  bool
 	hidden            bool // a host dialog owns the screen
 	dialogPending     bool // a slash command that opens a selector was submitted
+	uiPromptDepth     int  // host dialogs currently open over the overlay
 	mount             uint64
 	note              string
 	// liveHeight reads the host's current height; nil until startUI sets it.
@@ -142,15 +143,6 @@ type uiState struct {
 	frameW      int
 	frameH      int
 	frameScroll int
-}
-
-func debugUI(format string, args ...any) {
-	f, err := os.OpenFile("/tmp/freehand-debug.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return
-	}
-	fmt.Fprintf(f, format+"\n", args...)
-	f.Close()
 }
 
 func newUIState() *uiState {
@@ -190,7 +182,6 @@ func (s *state) startUI(ctx sdk.Context) {
 	// The overlay does not capture the keyboard, so PiG's editor keeps typing,
 	// Enter, history and paste. Only the scroll keys are taken here.
 	if unsub, err := ctx.OnTerminalInput(func(data string) sdk.TerminalInputResult {
-		debugUI("input %q", data)
 		// Raw listeners receive Kitty key releases too. Acting on one runs
 		// the shortcut twice: ctrl+o flips back to its old state, a page key
 		// jumps twice, and Enter or Escape hides and immediately restores
@@ -611,7 +602,6 @@ func (c *overlayComponent) Dispose() {
 // the /thinking selector, owns the screen. Non-capturing keeps the keyboard,
 // but a full-screen overlay would still paint over the dialog.
 func (u *uiState) setHidden(hidden bool) {
-	debugUI("setHidden %v", hidden)
 	u.mu.Lock()
 	u.hidden = hidden
 	handle := u.handle
@@ -650,7 +640,6 @@ func (u *uiState) resumeNavigated() {
 // resume clears a pending selector and shows the overlay now, for a host
 // action that closed the selector without sending the listener a key.
 func (u *uiState) resume() {
-	debugUI("resume")
 	u.mu.Lock()
 	pending := u.dialogPending
 	hidden := u.hidden
@@ -3122,22 +3111,35 @@ func registerUIEvents(e *sdk.Extension, s *state) {
 		return nil, nil
 	})
 	e.OnEvent(sdk.EventUIPromptStart, func(_ sdk.Context, data map[string]any) (any, error) {
-		debugUI("ui_prompt_start kind=%v title=%v", data["kind"], data["title"])
 		// The full-screen overlay is itself a blocking custom prompt. Only a
 		// host dialog (select, confirm, input, editor) needs the screen.
 		if uiPromptIsDialog(data) {
 			if u := s.ui; u != nil {
+				u.mu.Lock()
+				u.dialogPending = true
+				u.uiPromptDepth++
+				u.mu.Unlock()
 				u.setHidden(true)
 			}
 		}
 		return nil, nil
 	})
 	e.OnEvent(sdk.EventUIPromptEnd, func(ctx sdk.Context, data map[string]any) (any, error) {
-		debugUI("ui_prompt_end kind=%v title=%v", data["kind"], data["title"])
 		if uiPromptIsDialog(data) {
 			if u := s.ui; u != nil {
-				u.setHidden(false)
-				u.touch()
+				u.mu.Lock()
+				if u.uiPromptDepth > 0 {
+					u.uiPromptDepth--
+				}
+				open := u.uiPromptDepth > 0
+				if !open {
+					u.dialogPending = false
+				}
+				u.mu.Unlock()
+				if !open {
+					u.setHidden(false)
+					u.touch()
+				}
 			}
 		}
 		return nil, nil
@@ -3148,21 +3150,6 @@ func registerUIEvents(e *sdk.Extension, s *state) {
 			return nil, nil
 		}
 		u.touch()
-		return nil, nil
-	})
-	e.OnEvent(sdk.EventModelSelect, func(ctx sdk.Context, _ map[string]any) (any, error) {
-		debugUI("model_select")
-		if u := ready(ctx); u != nil {
-			// The selector closes by consuming its key, so no later chunk
-			// reaches the input listener to bring the overlay back.
-			u.resume()
-		}
-		return nil, nil
-	})
-	e.OnEvent(sdk.EventThinkingLevelSelect, func(ctx sdk.Context, _ map[string]any) (any, error) {
-		if u := ready(ctx); u != nil {
-			u.resume()
-		}
 		return nil, nil
 	})
 }

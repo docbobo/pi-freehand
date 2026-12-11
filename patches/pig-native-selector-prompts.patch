@@ -1,0 +1,363 @@
+diff --git a/coding/extension/host/inproc/ui_prompt.go b/coding/extension/host/inproc/ui_prompt.go
+index 43bc8e92..7ce5e858 100644
+--- a/coding/extension/host/inproc/ui_prompt.go
++++ b/coding/extension/host/inproc/ui_prompt.go
+@@ -62,6 +62,13 @@ type uiPrompt struct {
+ func (r *Runner) BeginUIPrompt(kind extension.UIPromptKind, title string) (end func()) {
+ 	t := &r.uiPrompts
+ 	t.mu.Lock()
++	// A full-screen custom component is itself a blocking prompt. A dialog it
++	// opens (or that another extension opens over it) must still report its
++	// own start and end, or the component cannot step aside for it.
++	if t.depth > 0 && t.active.kind == extension.UIPromptKindCustom && kind != extension.UIPromptKindCustom {
++		t.mu.Unlock()
++		return r.BeginUIPromptNested(kind, title)
++	}
+ 	t.depth++
+ 	if t.depth == 1 {
+ 		t.active = uiPrompt{kind: kind, title: title}
+@@ -90,6 +97,31 @@ func (r *Runner) BeginUIPrompt(kind extension.UIPromptKind, title string) (end f
+ 	}
+ }
+ 
++// BeginUIPromptNested reports a prompt that runs inside an already-open
++// prompt, which BeginUIPrompt suppresses to keep only the outermost prompt
++// visible. A full-screen custom component is itself a blocking prompt, so a
++// native selector that opens over it would otherwise be invisible to the
++// component; this method emits its start and end regardless of the outer
++// prompt's depth.
++func (r *Runner) BeginUIPromptNested(kind extension.UIPromptKind, title string) (end func()) {
++	t := &r.uiPrompts
++	t.mu.Lock()
++	r.enqueueUIPromptLocked(extension.UIPromptStartEvent{
++		Type: "ui_prompt_start", Reason: "ui_prompt", Kind: kind, Title: title,
++	})
++	t.mu.Unlock()
++	var once sync.Once
++	return func() {
++		once.Do(func() {
++			t.mu.Lock()
++			r.enqueueUIPromptLocked(extension.UIPromptEndEvent{
++				Type: "ui_prompt_end", Reason: "ui_prompt", Kind: kind, Title: title,
++			})
++			t.mu.Unlock()
++		})
++	}
++}
++
+ // enqueueUIPromptLocked appends one notification and starts the drain
+ // goroutine when none is running. Caller holds r.uiPrompts.mu.
+ func (r *Runner) enqueueUIPromptLocked(event any) {
+diff --git a/internal/codingagent/interactive.go b/internal/codingagent/interactive.go
+index 0eb30497..3eda4a0f 100644
+--- a/internal/codingagent/interactive.go
++++ b/internal/codingagent/interactive.go
+@@ -776,6 +776,9 @@ type InteractiveMode struct {
+ 	// activeSelectorToken identifies the model selector still shown while its change settles, and activeSelectorDispose closes it (interactive-mode.ts:469-470).
+ 	activeSelectorToken   *int
+ 	activeSelectorDispose func()
++	// activeEditorPromptEnd ends the ui_prompt scope of the native selector in
++	// the editor slot; nil when no native selector is open.
++	activeEditorPromptEnd func()
+ 	// reloadTailInput holds the keys the owner loop took after the last awaited step of a /reload had completed (awaitReloadStep). The input loop dispatches them to the editor in order before any chunk routed later. Owner loop only.
+ 	reloadTailInput [][]byte
+ }
+diff --git a/internal/codingagent/interactive_api_key_login.go b/internal/codingagent/interactive_api_key_login.go
+index ed521b64..417594b1 100644
+--- a/internal/codingagent/interactive_api_key_login.go
++++ b/internal/codingagent/interactive_api_key_login.go
+@@ -136,11 +136,12 @@ func (m *InteractiveMode) runAPIKeyLogin(provider tui.OAuthProvider) error {
+ func (m *InteractiveMode) runAuthDialog(ctx context.Context, cancel context.CancelCauseFunc, dialog *tui.LoginDialogComponent, requests <-chan authPromptRequest, notifications <-chan ai.AuthEvent, done <-chan error) error {
+ 	// The mounted dialog holds TUI focus, so its prompt input places the hardware cursor (interactive-mode.ts:6181-6190 showApiKeyLoginDialog, restoreEditor).
+ 	previousFocus := m.tuiInst.GetFocusedComponent()
++	m.beginEditorSlotPrompt()
+ 	m.editorContainer.SetChildren(dialog)
+ 	m.tuiInst.SetFocus(dialog)
+ 	m.tuiInst.Render()
+ 	defer func() {
+-		m.editorContainer.SetChildren(m.editor)
++		m.restoreEditorSlot()
+ 		m.tuiInst.SetFocus(previousFocus)
+ 		m.tuiInst.RequestRender()
+ 	}()
+@@ -174,6 +175,7 @@ func (m *InteractiveMode) runAuthDialog(ctx context.Context, cancel context.Canc
+ 					labels[i] = option.Label
+ 				}
+ 				selector = tui.NewExtensionSelectorComponent(prompt.Message, labels, nil, nil)
++				m.beginEditorSlotPrompt()
+ 				m.editorContainer.SetChildren(selector)
+ 				m.tuiInst.SetFocus(selector)
+ 			case ai.AuthSecretPrompt:
+@@ -199,6 +201,7 @@ func (m *InteractiveMode) runAuthDialog(ctx context.Context, cancel context.Canc
+ 			answer = nil
+ 			selector = nil
+ 			promptDone = nil
++			m.beginEditorSlotPrompt()
+ 			m.editorContainer.SetChildren(dialog)
+ 			m.tuiInst.SetFocus(dialog)
+ 		case buf, ok := <-inputCh:
+@@ -227,6 +230,7 @@ func (m *InteractiveMode) runAuthDialog(ctx context.Context, cancel context.Canc
+ 						selector = nil
+ 						promptDone = nil
+ 						// showAuthSelect restoreDialog (interactive-mode.ts:6218-6223) returns focus to the dialog.
++						m.beginEditorSlotPrompt()
+ 						m.editorContainer.SetChildren(dialog)
+ 						m.tuiInst.SetFocus(dialog)
+ 					}
+diff --git a/internal/codingagent/interactive_bug.go b/internal/codingagent/interactive_bug.go
+index 268f3616..201a9942 100644
+--- a/internal/codingagent/interactive_bug.go
++++ b/internal/codingagent/interactive_bug.go
+@@ -69,11 +69,12 @@ func (m *InteractiveMode) summarizeForBugReport(modelName, hint string) (string,
+ 		defer stop()
+ 	}
+ 
++	m.beginEditorSlotPrompt()
+ 	m.editorContainer.SetChildren(loader)
+ 	m.tuiInst.Render()
+ 	defer func() {
+ 		loader.Dispose()
+-		m.editorContainer.SetChildren(m.editor)
++		m.restoreEditorSlot()
+ 		m.tuiInst.RequestRender()
+ 	}()
+ 	inputCh, releaseInput := m.acquireModalInputChannel()
+diff --git a/internal/codingagent/interactive_reload.go b/internal/codingagent/interactive_reload.go
+index 1d61b99a..0d7e4747 100644
+--- a/internal/codingagent/interactive_reload.go
++++ b/internal/codingagent/interactive_reload.go
+@@ -43,6 +43,7 @@ func (m *InteractiveMode) beginReloadBlocker() func() {
+ 		themedNotice("muted", "Reloading keybindings, extensions, skills, prompts, themes, and context files...", 1),
+ 		tui.NewSpacer(1), tui.NewDynamicBorder(),
+ 	)
++	m.beginEditorSlotPrompt()
+ 	m.editorContainer.SetChildren(box)
+ 	m.tuiInst.SetFocus(box)
+ 	// Pi shows the box with `requestRender(true)` (interactive-mode.ts:6648): the one clearing redraw of a reload. The transcript repaint that follows is differential, as in Pi.
+@@ -50,7 +51,7 @@ func (m *InteractiveMode) beginReloadBlocker() func() {
+ 	m.tuiInst.Render()
+ 	// Pi's dismissReloadBox focuses the editor (interactive-mode.ts:6425-6430), not a selector the reload displaced.
+ 	return func() {
+-		m.editorContainer.SetChildren(m.editor)
++		m.restoreEditorSlot()
+ 		m.tuiInst.SetFocus(m.editor)
+ 		m.tuiInst.RequestRender()
+ 	}
+diff --git a/internal/codingagent/interactive_share.go b/internal/codingagent/interactive_share.go
+index e997b3d4..1a9352ce 100644
+--- a/internal/codingagent/interactive_share.go
++++ b/internal/codingagent/interactive_share.go
+@@ -33,11 +33,12 @@ func (m *InteractiveMode) shareSessionWithLoader(parent context.Context, session
+ 		cancel()
+ 	}()
+ 
++	m.beginEditorSlotPrompt()
+ 	m.editorContainer.SetChildren(loader)
+ 	m.tuiInst.Render()
+ 	defer func() {
+ 		loader.Dispose()
+-		m.editorContainer.SetChildren(m.editor)
++		m.restoreEditorSlot()
+ 		m.tuiInst.RequestRender()
+ 	}()
+ 
+diff --git a/internal/codingagent/session_selectors.go b/internal/codingagent/session_selectors.go
+index 7807f539..45d848ae 100644
+--- a/internal/codingagent/session_selectors.go
++++ b/internal/codingagent/session_selectors.go
+@@ -129,11 +129,13 @@ func (m *InteractiveMode) showModelSelector(ms *tui.ModelSelectorComponent) (don
+ 			h.Close()
+ 		})
+ 	} else {
++		m.beginEditorSlotPrompt()
+ 		m.editorContainer.SetChildren(ms)
+ 		m.tuiInst.SetFocus(ms)
+ 		// PiG's extension dialogs take the keys without taking focus, so a disposed selector also gives focus back.
+ 		dispose = func() {
+ 			ms.Dispose()
++			m.endEditorSlotPrompt()
+ 			if m.tuiInst.GetFocusedComponent() == ms {
+ 				m.tuiInst.SetFocus(m.editor)
+ 			}
+@@ -147,7 +149,7 @@ func (m *InteractiveMode) showModelSelector(ms *tui.ModelSelectorComponent) (don
+ 		}
+ 		m.activeSelectorToken, m.activeSelectorDispose = nil, nil
+ 		if m.layout != nil {
+-			m.editorContainer.SetChildren(m.editor)
++			m.restoreEditorSlot()
+ 			m.tuiInst.SetFocus(m.editor)
+ 		}
+ 		m.tuiInst.RequestRender()
+@@ -167,9 +169,37 @@ func (m *InteractiveMode) disposeActiveSelector() {
+ // disposes the active selector.
+ func (m *InteractiveMode) takeEditorSlot(component tui.Component) {
+ 	m.disposeActiveSelector()
++	m.beginEditorSlotPrompt()
+ 	m.editorContainer.SetChildren(component)
+ }
+ 
++// beginEditorSlotPrompt reports the native selector about to take the editor
++// slot as a ui_prompt, so extensions can step aside for it. Pi's native
++// selectors draw in the editor slot and would otherwise be invisible to an
++// extension overlay.
++func (m *InteractiveMode) beginEditorSlotPrompt() {
++	if m.activeEditorPromptEnd != nil {
++		m.activeEditorPromptEnd()
++	}
++	if m.newRunner != nil {
++		m.activeEditorPromptEnd = m.newRunner.BeginUIPromptNested(extension.UIPromptKindSelect, "")
++	}
++}
++
++// endEditorSlotPrompt closes the ui_prompt scope beginEditorSlotPrompt opened.
++func (m *InteractiveMode) endEditorSlotPrompt() {
++	if m.activeEditorPromptEnd != nil {
++		m.activeEditorPromptEnd()
++		m.activeEditorPromptEnd = nil
++	}
++}
++
++// restoreEditorSlot puts the editor back and closes a native selector's prompt.
++func (m *InteractiveMode) restoreEditorSlot() {
++	m.endEditorSlotPrompt()
++	m.editorContainer.SetChildren(m.editor)
++}
++
+ func (m *InteractiveMode) runModelSelectorInput(ctx context.Context, ms *tui.ModelSelectorComponent) (string, bool) {
+ 	m.tuiInst.Render()
+ 	inputCh, releaseInput := m.acquireModalInputChannel()
+@@ -250,7 +280,7 @@ func (m *InteractiveMode) runEditorSlotComponent(component tui.Component, handle
+ 	m.tuiInst.Render()
+ 
+ 	defer func() {
+-		m.editorContainer.SetChildren(m.editor)
++		m.restoreEditorSlot()
+ 		m.tuiInst.RequestRender()
+ 	}()
+ 
+@@ -281,7 +311,7 @@ func (m *InteractiveMode) runEditorSlotCustom(component interface {
+ 	m.takeEditorSlot(component)
+ 	m.tuiInst.Render()
+ 	defer func() {
+-		m.editorContainer.SetChildren(m.editor)
++		m.restoreEditorSlot()
+ 		m.tuiInst.RequestRender()
+ 	}()
+ 	inputCh, releaseInput := m.acquireModalInputChannel()
+@@ -435,7 +465,7 @@ func (m *InteractiveMode) runEditorSlotExtensionSelectorAs(sel *tui.ExtensionSel
+ 	m.takeEditorSlot(view)
+ 	m.tuiInst.Render()
+ 	defer func() {
+-		m.editorContainer.SetChildren(m.editor)
++		m.restoreEditorSlot()
+ 		m.tuiInst.RequestRender()
+ 	}()
+ 
+@@ -477,7 +507,7 @@ func (m *InteractiveMode) runEditorSlotExtensionEditor(ed *ExtensionEditorCompon
+ 	m.takeEditorSlot(ed)
+ 	m.tuiInst.Render()
+ 	defer func() {
+-		m.editorContainer.SetChildren(m.editor)
++		m.restoreEditorSlot()
+ 		m.tuiInst.RequestRender()
+ 	}()
+ 
+@@ -538,7 +568,7 @@ func (m *InteractiveMode) runEditorSlotUserMessageSelector(items []tui.UserMessa
+ 	} else {
+ 		m.takeEditorSlot(sel)
+ 		defer func() {
+-			m.editorContainer.SetChildren(m.editor)
++			m.restoreEditorSlot()
+ 			m.tuiInst.RequestRender()
+ 		}()
+ 	}
+@@ -590,7 +620,7 @@ func (m *InteractiveMode) runEditorSlotSessionSelector(sel *SessionSelectorCompo
+ 	m.tuiInst.Render()
+ 
+ 	defer func() {
+-		m.editorContainer.SetChildren(m.editor)
++		m.restoreEditorSlot()
+ 		m.tuiInst.RequestRender()
+ 	}()
+ 
+@@ -649,6 +679,7 @@ func (m *InteractiveMode) runEditorSlotTreeSelector(ts *tui.TreeSelectorComponen
+ 
+ 	// Swap editor → tree selector in layout; the selector takes focus so its label input shows the cursor (upstream showSelector setFocus).
+ 	m.disposeActiveSelector()
++	m.beginEditorSlotPrompt()
+ 	previousFocus := m.tuiInst.GetFocusedComponent()
+ 	m.editorContainer.SetChildren(ts)
+ 	m.tuiInst.SetFocus(ts)
+@@ -657,7 +688,7 @@ func (m *InteractiveMode) runEditorSlotTreeSelector(ts *tui.TreeSelectorComponen
+ 	ts.GetTreeList().WarmSearchTexts()
+ 
+ 	defer func() {
+-		m.editorContainer.SetChildren(m.editor)
++		m.restoreEditorSlot()
+ 		m.tuiInst.SetFocus(previousFocus)
+ 		m.tuiInst.RequestRender()
+ 	}()
+@@ -979,7 +1010,7 @@ func (m *InteractiveMode) runModalScopedModels(sl *tui.ScopedModelsList, refresh
+ 	m.tuiInst.Render()
+ 
+ 	defer func() {
+-		m.editorContainer.SetChildren(m.editor)
++		m.restoreEditorSlot()
+ 		m.tuiInst.RequestRender()
+ 	}()
+ 	inputCh, releaseInput := m.acquireModalInputChannel()
+@@ -1048,12 +1079,13 @@ func (m *InteractiveMode) runEditorSlotOAuthSelector(sel *tui.OAuthSelectorCompo
+ 		return "", false
+ 	}
+ 	m.disposeActiveSelector()
++	m.beginEditorSlotPrompt()
+ 	previousFocus := m.tuiInst.GetFocusedComponent()
+ 	m.editorContainer.SetChildren(sel)
+ 	m.tuiInst.SetFocus(sel)
+ 	m.tuiInst.Render()
+ 	defer func() {
+-		m.editorContainer.SetChildren(m.editor)
++		m.restoreEditorSlot()
+ 		m.tuiInst.SetFocus(previousFocus)
+ 		m.tuiInst.RequestRender()
+ 	}()
+@@ -1104,11 +1136,12 @@ func (m *InteractiveMode) runEditorSlotLoginDialogPrompts(dlg *tui.LoginDialogCo
+ 		return false
+ 	}
+ 	previousFocus := m.tuiInst.GetFocusedComponent()
++	m.beginEditorSlotPrompt()
+ 	m.editorContainer.SetChildren(dlg)
+ 	m.tuiInst.SetFocus(dlg)
+ 	m.tuiInst.Render()
+ 	defer func() {
+-		m.editorContainer.SetChildren(m.editor)
++		m.restoreEditorSlot()
+ 		m.tuiInst.SetFocus(previousFocus)
+ 		m.tuiInst.RequestRender()
+ 	}()
+@@ -1121,6 +1154,7 @@ func (m *InteractiveMode) runEditorSlotLoginDialogPrompts(dlg *tui.LoginDialogCo
+ 	var promptDone <-chan struct{}
+ 	restoreDialog := func() {
+ 		request, selector, promptDone = nil, nil, nil
++		m.beginEditorSlotPrompt()
+ 		m.editorContainer.SetChildren(dlg)
+ 		m.tuiInst.SetFocus(dlg)
+ 	}
+diff --git a/internal/codingagent/trust_selector.go b/internal/codingagent/trust_selector.go
+index 3579b1d1..adabc6ca 100644
+--- a/internal/codingagent/trust_selector.go
++++ b/internal/codingagent/trust_selector.go
+@@ -144,11 +144,12 @@ func (m *InteractiveMode) runTrustSelector(options TrustSelectorOptions) (TrustS
+ 	selector := NewTrustSelectorComponent(options)
+ 	m.disposeActiveSelector()
+ 	previousFocus := m.tuiInst.GetFocusedComponent()
++	m.beginEditorSlotPrompt()
+ 	m.editorContainer.SetChildren(selector)
+ 	m.tuiInst.SetFocus(selector)
+ 	m.tuiInst.Render()
+ 	defer func() {
+-		m.editorContainer.SetChildren(m.editor)
++		m.restoreEditorSlot()
+ 		m.tuiInst.SetFocus(previousFocus)
+ 		m.tuiInst.RequestRender()
+ 	}()

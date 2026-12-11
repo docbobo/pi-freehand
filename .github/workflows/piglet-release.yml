@@ -102,6 +102,9 @@ jobs:
           ref: ${{ inputs.pig-ref }}
           path: .pig-src
           persist-credentials: false
+      - name: Apply the native selector prompt patch
+        shell: bash
+        run: git -C .pig-src apply "$GITHUB_WORKSPACE/patches/pig-native-selector-prompts.patch"
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: .pig-src/go.mod
