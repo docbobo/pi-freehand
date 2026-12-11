@@ -22,6 +22,10 @@ type bashCall struct {
 	command string
 	done    bool
 	failed  bool
+	// output is the result text, kept so the turn's block can draw every
+	// finished command's output in the expanded view from one card.
+	output     string
+	outputLang string
 }
 
 // bashRun folds a turn's bash cards. A card that is done and collapsed draws no
@@ -347,7 +351,7 @@ func (b *bashRun) install(e *sdk.Extension) {
 func (b *bashRun) renderCall(ctx sdk.Context, args map[string]any, render sdk.ToolRenderContext, width int) ([]string, error) {
 	id := render.ToolCallID
 	b.remember(id, render.Invalidate)
-	return b.callLines(ctx.UITheme(), width, render.OutputPad, id, stringValue(args["command"]), render.Expanded), nil
+	return b.callLines(ctx.UITheme(), width, render.OutputPad, id, stringValue(args["command"])), nil
 }
 
 func (b *bashRun) renderResult(ctx sdk.Context, result sdk.ToolRenderResult, options sdk.ToolRenderResultOptions, render sdk.ToolRenderContext, width int) ([]string, error) {
@@ -361,48 +365,61 @@ func (b *bashRun) renderResult(ctx sdk.Context, result sdk.ToolRenderResult, opt
 
 // callLines draws the running card's command. A finished card draws nothing
 // while collapsed: its turn's summary stands in for it.
-func (b *bashRun) callLines(theme sdk.UITheme, width, pad int, id, command string, expanded bool) []string {
+func (b *bashRun) callLines(theme sdk.UITheme, width, pad int, id, command string) []string {
 	b.mu.Lock()
 	call := b.byID[id]
 	b.mu.Unlock()
 	if call != nil {
 		command = call.command
-		if call.done && !expanded {
-			// The turn's last finished card draws every finished command in
-			// one block, so the cards before it draw nothing: a card of its
-			// own would leave a blank row between each command.
+		if call.done {
+			// The turn's last finished card draws the whole block in both
+			// views, so the cards before it draw nothing: a card of its own
+			// would leave the host's blank row between the block's rows.
 			return nil
 		}
 	}
 	if command == "" {
 		return nil
 	}
-	token := "accent"
-	if call != nil && call.done {
-		token = "dim"
-	}
-	return []string{b.commandLine(theme, width, pad, "cmd:"+id, command, token)}
+	return []string{b.commandLine(theme, width, pad, "cmd:"+id, command, "accent")}
 }
 
-// resultLines draws the output only when expanded, and the turn's summary when
-// this is the turn's last finished card.
+// resultLines stores the output and lets the turn's last finished card draw
+// the block: commands, and the outputs too when the view is expanded.
 func (b *bashRun) resultLines(theme sdk.UITheme, width, pad int, id, command, lang string, content []map[string]any, expanded bool) []string {
-	if expanded {
-		if command == "" {
-			command = b.command(id)
-		}
-		return b.outputLines(theme, width, pad, id, command, lang, content)
-	}
+	b.setOutput(id, command, lang, content)
 	if !b.summaryCard(id) {
 		return nil
 	}
+	return b.turnBlock(theme, width, pad, id, expanded)
+}
+
+// bashBlockMaxLines bounds one expanded block, so a turn of large outputs does
+// not rebuild thousands of rows on every frame.
+const bashBlockMaxLines = 2000
+
+// turnBlock draws the turn's finished calls as one FreeHand tree block. The
+// host adds a blank row above every card; drawing every row from one card is
+// what keeps the tree unbroken.
+func (b *bashRun) turnBlock(theme sdk.UITheme, width, pad int, id string, expanded bool) []string {
 	var out []string
+	cut := false
 	for _, call := range b.turnCalls(id) {
 		if !call.done {
 			continue // a running card draws its own line
 		}
+		if expanded && len(out) >= bashBlockMaxLines {
+			cut = true
+			break
+		}
 		out = append(out, b.commandLine(theme, width, pad, "blk:"+call.id, call.command, "dim"))
+		if expanded {
+			out = append(out, b.outputLines(theme, width, pad, call)...)
+		}
 		out = append(out, padding(pad)+theme.Fg("dim", bashPipe))
+	}
+	if cut {
+		out = append(out, padding(pad)+theme.Fg("dim", "\u2026 output truncated"))
 	}
 	if !b.turnFinished(id) {
 		return out // still running: the block stays open
@@ -428,6 +445,28 @@ func (b *bashRun) resultLines(theme sdk.UITheme, width, pad int, id, command, la
 		out = append(out, strings.Repeat(" ", sdktui.VisibleWidth(mark))+line)
 	}
 	return out
+}
+
+// setOutput keeps the card's result text for the turn block.
+func (b *bashRun) setOutput(id, command, lang string, content []map[string]any) {
+	body := strings.TrimRight(strings.ReplaceAll(bashResultText(content), "\r\n", "\n"), "\n")
+	if len(body) > 60000 {
+		body = body[:60000]
+		if i := strings.LastIndexByte(body, '\n'); i > 0 {
+			body = body[:i]
+		}
+	}
+	if strings.TrimSpace(body) == "" {
+		return // a redraw without content keeps what the result drew
+	}
+	b.mu.Lock()
+	if call := b.byID[id]; call != nil {
+		call.output, call.outputLang = body, lang
+		if call.command == "" {
+			call.command = command
+		}
+	}
+	b.mu.Unlock()
 }
 
 // commandLine is "├─ $ command", syntax-highlighted, cut to the width.
@@ -456,17 +495,18 @@ func bashResultText(content []map[string]any) string {
 	return text.String()
 }
 
-// outputLines draws the result. The language comes from the command: a file
-// the command read, a diff, JSON from jq. Anything else stays plain.
-func (b *bashRun) outputLines(theme sdk.UITheme, width, pad int, id, command, lang string, content []map[string]any) []string {
-	body := strings.TrimRight(strings.ReplaceAll(bashResultText(content), "\r\n", "\n"), "\n")
+// outputLines draws one call's result. The language comes from the call when
+// the model named one, else from the command: a file it read, a diff, JSON.
+func (b *bashRun) outputLines(theme sdk.UITheme, width, pad int, call *bashCall) []string {
+	body := call.output
 	if strings.TrimSpace(body) == "" {
 		return nil
 	}
+	lang := call.outputLang
 	if lang == "" {
-		lang = bashOutputLanguage(command)
+		lang = bashOutputLanguage(call.command)
 	}
-	lines := b.highlighted("out:"+id, theme.Name, body, lang)
+	lines := b.highlighted("out:"+call.id, theme.Name, body, lang)
 	if len(lines) == 0 {
 		lines = strings.Split(strings.ReplaceAll(body, "\t", "   "), "\n")
 	}

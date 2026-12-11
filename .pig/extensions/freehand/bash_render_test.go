@@ -64,15 +64,12 @@ func TestBashRunSummaryMovesToLastDone(t *testing.T) {
 func TestBashRenderCollapsesFinishedCalls(t *testing.T) {
 	b := newBashRun()
 	b.start("a", "rg foo")
-	if lines := b.callLines(sdk.UITheme{}, 80, 0, "a", "rg foo", false); len(lines) != 1 || !strings.Contains(lines[0], "rg foo") {
+	if lines := b.callLines(sdk.UITheme{}, 80, 0, "a", "rg foo"); len(lines) != 1 || !strings.Contains(lines[0], "rg foo") {
 		t.Fatalf("running call = %v", lines)
 	}
 	b.end("a", false)
-	if lines := b.callLines(sdk.UITheme{}, 80, 0, "a", "rg foo", false); len(lines) != 0 {
-		t.Fatalf("finished collapsed call = %v, want the summary card to draw it", lines)
-	}
-	if lines := b.callLines(sdk.UITheme{}, 80, 0, "a", "rg foo", true); len(lines) != 1 {
-		t.Fatalf("expanded call = %v", lines)
+	if lines := b.callLines(sdk.UITheme{}, 80, 0, "a", "rg foo"); len(lines) != 0 {
+		t.Fatalf("finished call = %v, want the block card to draw it", lines)
 	}
 	if lines := b.resultLines(sdk.UITheme{}, 80, 0, "a", "rg foo", "", nil, false); len(lines) != 2 ||
 		!strings.Contains(lines[0], "rg foo") || !strings.Contains(lines[0], bashBranch) ||
@@ -89,8 +86,9 @@ func TestBashRenderCollapsesFinishedCalls(t *testing.T) {
 		t.Fatalf("unknown card drew %v", empty)
 	}
 	output := b.resultLines(sdk.UITheme{}, 80, 0, "a", "rg foo", "", []map[string]any{{"type": "text", "text": "out\nmore"}}, true)
-	if len(output) != 2 || !strings.Contains(output[1], "more") {
-		t.Fatalf("expanded output = %v", output)
+	if len(output) != 5 || !strings.Contains(output[0], "rg foo") || !strings.Contains(output[1], "out") ||
+		!strings.Contains(output[2], "more") || strings.TrimSpace(output[3]) != bashPipe || !strings.Contains(output[4], bashElbow) {
+		t.Fatalf("expanded block = %v", output)
 	}
 }
 
@@ -145,9 +143,17 @@ func TestBashHighlightIsCached(t *testing.T) {
 
 func TestBashOutputLanguageOverride(t *testing.T) {
 	b := newBashRun()
+	b.start("a", "ls")
+	b.end("a", false)
 	lines := b.resultLines(sdk.UITheme{}, 80, 0, "a", "ls", "json", []map[string]any{{"type": "text", "text": "{\"a\": 1}"}}, true)
-	if len(lines) != 1 || !strings.Contains(lines[0], "\"a\"") {
-		t.Fatalf("highlighted json = %v", lines)
+	found := false
+	for _, line := range lines {
+		if strings.Contains(line, "\"a\"") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expanded block = %v, want the json line", lines)
 	}
 }
 
@@ -178,6 +184,30 @@ func TestBashSeedTranscript(t *testing.T) {
 	b.newTurn()
 	if b.turn != 2 {
 		t.Fatalf("next turn = %d, want 2 after seeding one turn", b.turn)
+	}
+}
+
+func TestBashExpandedBlockKeepsTheTree(t *testing.T) {
+	b := newBashRun()
+	b.start("a", "ls")
+	b.start("b", "rg foo")
+	b.end("a", false)
+	b.end("b", false)
+	b.resultLines(sdk.UITheme{}, 80, 0, "a", "ls", "", []map[string]any{{"type": "text", "text": "scripts"}}, false)
+	b.resultLines(sdk.UITheme{}, 80, 0, "b", "rg foo", "", []map[string]any{{"type": "text", "text": "a.go:1:x"}}, false)
+	b.endTurn()
+	lines := b.resultLines(sdk.UITheme{}, 80, 0, "b", "rg foo", "", nil, true)
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "├─ $ ls") || !strings.Contains(joined, "scripts") ||
+		!strings.Contains(joined, "├─ $ rg foo") || !strings.Contains(joined, "a.go:1:x") ||
+		!strings.Contains(joined, bashElbow) {
+		t.Fatalf("expanded block = %q", joined)
+	}
+	if strings.Contains(joined, "\n\n") {
+		t.Fatalf("expanded block has a blank row: %q", joined)
+	}
+	if got := b.callLines(sdk.UITheme{}, 80, 0, "b", "rg foo"); len(got) != 0 {
+		t.Fatalf("finished card still draws %q", got)
 	}
 }
 
