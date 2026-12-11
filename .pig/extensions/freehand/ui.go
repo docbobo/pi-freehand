@@ -115,6 +115,7 @@ type uiState struct {
 	height     int
 	dockRows   int
 	dockTimer  *time.Timer
+	hidden     bool // a host dialog owns the screen
 	mount      uint64
 	note       string
 	// Render runs again for every host invalidation, including resizes and
@@ -234,10 +235,15 @@ func (u *uiState) run(s *state) {
 			Overlay: true,
 			OnHandle: func(h *sdk.OverlayHandle) {
 				u.mu.Lock()
-				if u.mount == mount {
+				current := u.mount == mount
+				hidden := u.hidden
+				if current {
 					u.handle = h
 				}
 				u.mu.Unlock()
+				if current && hidden {
+					_ = h.SetHidden(true)
+				}
 			},
 			OverlayOptions: &sdk.OverlayOptions{
 				Width:     sdk.OverlayPercent(100),
@@ -383,6 +389,19 @@ func (c *overlayComponent) Dispose() {
 	c.u.closed = true
 	c.u.invalidate = nil
 	c.u.mu.Unlock()
+}
+
+// setHidden steps the full-screen overlay aside while a host dialog, such as
+// the /thinking selector, owns the screen. Non-capturing keeps the keyboard,
+// but a full-screen overlay would still paint over the dialog.
+func (u *uiState) setHidden(hidden bool) {
+	u.mu.Lock()
+	u.hidden = hidden
+	handle := u.handle
+	u.mu.Unlock()
+	if handle != nil {
+		_ = handle.SetHidden(hidden)
+	}
 }
 
 func (u *uiState) touch() {
@@ -2255,6 +2274,19 @@ func registerUIEvents(e *sdk.Extension, s *state) {
 		s.installFooter(ctx)
 		if s.ui != nil {
 			s.ui.touch()
+		}
+		return nil, nil
+	})
+	e.OnEvent(sdk.EventUIPromptStart, func(_ sdk.Context, _ map[string]any) (any, error) {
+		if u := s.ui; u != nil {
+			u.setHidden(true)
+		}
+		return nil, nil
+	})
+	e.OnEvent(sdk.EventUIPromptEnd, func(ctx sdk.Context, _ map[string]any) (any, error) {
+		if u := s.ui; u != nil {
+			u.setHidden(false)
+			u.touch()
 		}
 		return nil, nil
 	})
