@@ -1,6 +1,7 @@
 package freehand
 
 import (
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -35,5 +36,18 @@ func TestMiddleTruncateKeepsBothEnds(t *testing.T) {
 	}
 	if middleTruncate("short", 20, "") != "short" {
 		t.Fatal("short text was changed")
+	}
+}
+
+func TestCappedBufferReadFromKeepsLimit(t *testing.T) {
+	buf := &cappedBuffer{limit: 10}
+	// LimitReader hides strings.Reader's WriteTo/WriteString shortcut, so the
+	// copy takes cappedBuffer.ReadFrom, as os/exec's pipe reader does.
+	n, err := io.Copy(buf, io.LimitReader(strings.NewReader("0123456789abcdef"), 16))
+	if err != nil || n != 16 {
+		t.Fatalf("copied %d, err %v", n, err)
+	}
+	if buf.Len() != 10 || buf.String() != "0123456789" {
+		t.Fatalf("buffer = %q, want the first 10 bytes", buf.String())
 	}
 }

@@ -172,19 +172,13 @@ func renderFooter(width int, snapshot footerSnapshot, theme sdk.UITheme) string 
 	return dim(sdktui.TruncateToWidth(line, width, "", false))
 }
 
-// footerCost keeps FreeHand's two decimals from a cent up, and enough digits
-// below it that a cheap turn does not read as "$0.00".
+// footerCost prints the running cost with the same two decimals everywhere: a
+// sub-cent total reads as "$0.00" and rolls to "$0.01" once it rounds up.
 func footerCost(cost float64) string {
-	switch {
-	case cost <= 0:
+	if cost <= 0 {
 		return "$0.00"
-	case cost >= 0.01:
-		return fmt.Sprintf("$%.2f", cost)
-	case cost >= 0.001:
-		return fmt.Sprintf("$%.3f", cost)
-	default:
-		return fmt.Sprintf("$%.4f", cost)
 	}
+	return fmt.Sprintf("$%.2f", cost)
 }
 
 // renderBar draws the accent-filled part and the muted track. Like FreeHand it

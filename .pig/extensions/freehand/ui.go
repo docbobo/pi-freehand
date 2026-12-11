@@ -2249,10 +2249,37 @@ func (u *uiState) markdownBlock(first, rest, text string, width int) []string {
 	out := make([]string, 0, len(raw))
 	started := false
 	fence := false
-	for _, line := range raw {
+	for i := 0; i < len(raw); i++ {
+		line := raw[i]
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
 			fence = !fence
+			continue
+		}
+		if !fence && i+1 < len(raw) && isTableRow(line) && isTableSeparator(raw[i+1]) {
+			tableStart := i
+			header := splitTableRow(line)
+			aligns := tableAlignments(raw[i+1])
+			rows := [][]string{}
+			i += 2
+			for ; i < len(raw) && isTableRow(raw[i]); i++ {
+				rows = append(rows, splitTableRow(raw[i]))
+			}
+			i--
+			mark := rest
+			if !started {
+				mark = first
+				started = true
+			}
+			table := u.markdownTable(mark, rest, header, aligns, rows, width)
+			if len(table) == 0 {
+				// Too narrow for borders: keep the rows rather than dropping them.
+				for _, rawLine := range raw[tableStart : i+1] {
+					out = append(out, u.wrapStyled(mark, rest, u.inline(rawLine), width)...)
+				}
+			} else {
+				out = append(out, table...)
+			}
 			continue
 		}
 		mark := rest
@@ -2301,6 +2328,221 @@ func (u *uiState) markdownBlock(first, rest, text string, width int) []string {
 	if len(out) == 0 {
 		out = append(out, u.mark(rest))
 	}
+	return out
+}
+
+// isTableRow reports whether line can be a Markdown table row: it has the
+// outer or inner pipe separators a row needs. A lone pipe in prose is not a
+// table; markdownTable is only entered when the next line is a separator row.
+func isTableRow(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" || !strings.Contains(trimmed, "|") {
+		return false
+	}
+	return len(splitTableRow(trimmed)) > 1
+}
+
+// isTableSeparator reports whether line is the |---|:---:|---:| row under a
+// Markdown table header.
+func isTableSeparator(line string) bool {
+	cells := splitTableRow(line)
+	if len(cells) == 0 {
+		return false
+	}
+	for _, cell := range cells {
+		cell = strings.TrimSpace(cell)
+		cell = strings.TrimPrefix(cell, ":")
+		cell = strings.TrimSuffix(cell, ":")
+		if cell == "" {
+			return false
+		}
+		for _, r := range cell {
+			if r != '-' && r != '=' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// splitTableRow splits a pipe row into trimmed cells. A backslash escapes a
+// literal pipe inside a cell.
+func splitTableRow(line string) []string {
+	line = strings.TrimSpace(line)
+	line = strings.TrimPrefix(line, "|")
+	line = strings.TrimSuffix(line, "|")
+	var cells []string
+	var cell strings.Builder
+	for i := 0; i < len(line); i++ {
+		if line[i] == '\\' && i+1 < len(line) && line[i+1] == '|' {
+			cell.WriteByte('|')
+			i++
+			continue
+		}
+		if line[i] == '|' {
+			cells = append(cells, strings.TrimSpace(cell.String()))
+			cell.Reset()
+			continue
+		}
+		cell.WriteByte(line[i])
+	}
+	return append(cells, strings.TrimSpace(cell.String()))
+}
+
+// tableAlignments reads the column alignment from the separator row: :---:
+// centered, ---: right, anything else left.
+func tableAlignments(line string) []int {
+	cells := splitTableRow(line)
+	aligns := make([]int, len(cells))
+	for i, cell := range cells {
+		cell = strings.TrimSpace(cell)
+		left := strings.HasPrefix(cell, ":")
+		right := strings.HasSuffix(cell, ":")
+		switch {
+		case left && right:
+			aligns[i] = 0
+		case right:
+			aligns[i] = 1
+		default:
+			aligns[i] = -1
+		}
+	}
+	return aligns
+}
+
+// markdownTable draws a pipe table with FreeHand's thread marks. Columns are
+// sized to their widest cell, then the widest columns shrink until the table
+// fits the available width.
+func (u *uiState) markdownTable(first, rest string, header []string, aligns []int, rows [][]string, width int) []string {
+	cols := len(header)
+	for _, row := range rows {
+		if len(row) > cols {
+			cols = len(row)
+		}
+	}
+	if cols < 2 {
+		return nil
+	}
+	width -= max(sdktui.VisibleWidth(first), sdktui.VisibleWidth(rest))
+	overhead := 3*cols + 1
+	avail := width - overhead
+	if avail < cols {
+		return nil
+	}
+
+	render := func(cells []string) []string {
+		out := make([]string, cols)
+		for i := 0; i < cols; i++ {
+			if i < len(cells) {
+				out[i] = u.inline(cells[i])
+			}
+		}
+		return out
+	}
+	headerCells := render(header)
+	bodyCells := make([][]string, len(rows))
+	for i, row := range rows {
+		bodyCells[i] = render(row)
+	}
+
+	widths := make([]int, cols)
+	for i, cell := range headerCells {
+		widths[i] = sdktui.VisibleWidth(cell)
+	}
+	for _, row := range bodyCells {
+		for i, cell := range row {
+			if w := sdktui.VisibleWidth(cell); w > widths[i] {
+				widths[i] = w
+			}
+		}
+	}
+	total := 0
+	for _, w := range widths {
+		total += w
+	}
+	for total > avail {
+		widest := 0
+		for i := 1; i < cols; i++ {
+			if widths[i] > widths[widest] {
+				widest = i
+			}
+		}
+		if widths[widest] <= 1 {
+			break
+		}
+		widths[widest]--
+		total--
+	}
+	for i := range widths {
+		if widths[i] < 1 {
+			widths[i] = 1
+		}
+	}
+
+	pad := func(text string, width, align int) string {
+		gap := width - sdktui.VisibleWidth(text)
+		if gap < 0 {
+			text = truncateLine(text, width)
+			gap = 0
+		}
+		switch align {
+		case 0:
+			left := gap / 2
+			return strings.Repeat(" ", left) + text + strings.Repeat(" ", gap-left)
+		case 1:
+			return strings.Repeat(" ", gap) + text
+		default:
+			return text + strings.Repeat(" ", gap)
+		}
+	}
+	alignAt := func(i int) int {
+		if i < len(aligns) {
+			return aligns[i]
+		}
+		return -1
+	}
+	border := func(text string) string { return u.theme.Fg("mdCodeBlockBorder", text) }
+	line := func(cells []string, style func(string) string) string {
+		var b strings.Builder
+		b.WriteString(border("│ "))
+		for i := 0; i < cols; i++ {
+			text := ""
+			if i < len(cells) {
+				text = cells[i]
+			}
+			b.WriteString(style(pad(text, widths[i], alignAt(i))))
+			if i == cols-1 {
+				b.WriteString(border(" │"))
+			} else {
+				b.WriteString(border(" │ "))
+			}
+		}
+		return b.String()
+	}
+	edge := func(left, middle, right string) string {
+		var b strings.Builder
+		b.WriteString(border(left))
+		for i, w := range widths {
+			if i > 0 {
+				b.WriteString(border(middle))
+			}
+			b.WriteString(border(strings.Repeat("─", w+2)))
+		}
+		b.WriteString(border(right))
+		return b.String()
+	}
+
+	headerStyle := func(text string) string { return u.theme.Fg("mdHeading", text) }
+	bodyStyle := func(text string) string { return text }
+	out := []string{
+		u.mark(first) + edge("╭", "┬", "╮"),
+		u.mark(rest) + line(headerCells, headerStyle),
+		u.mark(rest) + edge("├", "┼", "┤"),
+	}
+	for _, row := range bodyCells {
+		out = append(out, u.mark(rest)+line(row, bodyStyle))
+	}
+	out = append(out, u.mark(rest)+edge("╰", "┴", "╯"))
 	return out
 }
 

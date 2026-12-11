@@ -25,5 +25,4 @@ else
   echo "no gc-hooks extension at $gc_src; skipping" >&2
 fi
 
-pig piglet validate "$here/freehand.yaml"
 pig piglet validate "$here/freehand-gc.yaml"

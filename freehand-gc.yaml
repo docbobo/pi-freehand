@@ -1,6 +1,9 @@
 name: freehand-gc
 description: "Freehand-on-PiG test rig with Gas City hooks"
 
+release:
+  version: 0.1.0
+
 model:
   provider: openrouter
   name: deepseek/deepseek-v4.1-flash-1017

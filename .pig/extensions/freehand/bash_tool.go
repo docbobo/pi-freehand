@@ -3,6 +3,7 @@ package freehand
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -122,14 +123,41 @@ type cappedBuffer struct {
 }
 
 func (b *cappedBuffer) Write(data []byte) (int, error) {
-	original := len(data)
-	if remaining := b.limit - b.Len(); remaining <= 0 {
-		return original, nil
-	} else if len(data) > remaining {
+	b.appendData(data)
+	return len(data), nil
+}
+
+// ReadFrom keeps io.Copy from writing straight into the embedded buffer and
+// bypassing Write: os/exec copies a command's output through ReadFrom when the
+// writer has one, which would skip the size limit.
+func (b *cappedBuffer) ReadFrom(r io.Reader) (int64, error) {
+	chunk := make([]byte, 32*1024)
+	var total int64
+	for {
+		n, err := r.Read(chunk)
+		if n > 0 {
+			total += int64(n)
+			b.appendData(chunk[:n])
+		}
+		if err == io.EOF {
+			return total, nil
+		}
+		if err != nil {
+			return total, err
+		}
+	}
+}
+
+// appendData keeps what the size limit allows.
+func (b *cappedBuffer) appendData(data []byte) {
+	remaining := b.limit - b.Buffer.Len()
+	if remaining <= 0 {
+		return
+	}
+	if len(data) > remaining {
 		data = data[:remaining]
 	}
 	_, _ = b.Buffer.Write(data)
-	return original, nil
 }
 
 func runBashCommand(cwd, command string, timeout time.Duration, cancel <-chan struct{}) (string, int, bool, float64) {

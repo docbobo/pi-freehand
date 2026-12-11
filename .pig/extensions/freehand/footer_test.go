@@ -59,12 +59,14 @@ func TestFooterNeverExceedsTheWidth(t *testing.T) {
 	}
 }
 
-func TestFooterCostAppearsBelowACent(t *testing.T) {
+func TestFooterCostRoundsToTwoDecimals(t *testing.T) {
 	for cost, want := range map[float64]string{
 		0:          "$0.00",
-		0.00007153: "$0.0001",
-		0.005:      "$0.005",
+		0.00007153: "$0.00",
+		0.004:      "$0.00",
+		0.005:      "$0.01",
 		0.01:       "$0.01",
+		1.23:       "$1.23",
 	} {
 		line := renderFooter(160, footerSnapshot{model: "m", cost: cost}, sdk.UITheme{})
 		if !strings.Contains(line, want) {

@@ -76,7 +76,9 @@ func Extension() *sdk.Extension {
 		prime := s.takePrime(ctx)
 		work := gc(ctx, []string{"hook", "--inject"}, nil)
 		nudges := gc(ctx, []string{"nudge", "drain", "--inject"}, nil)
-		mail := gc(ctx, []string{"mail", "check", "--inject"}, nil)
+		mail := mailForTurn(prime, func() string {
+			return gc(ctx, []string{"mail", "check", "--inject"}, nil)
+		})
 
 		sections := []string{prime, work, nudges, mail}
 		extras := appendSystemPrompt("", sections)
@@ -193,6 +195,17 @@ func logFailure(args []string, cwd string, err error) {
 }
 
 // ── Prompt sections ─────────────────────────────────────────────────────────
+
+// mailForTurn returns the mail injection for a turn. The parked prime already
+// carries ordinary unread mail on the turn it is delivered, so asking again
+// would repeat the whole reminder in the same prompt. Later turns have no
+// parked prime and must check mail normally.
+func mailForTurn(prime string, check func() string) string {
+	if prime != "" {
+		return ""
+	}
+	return check()
+}
 
 func appendSystemPrompt(prompt string, additions []string) string {
 	parts := make([]string, 0, len(additions)+1)

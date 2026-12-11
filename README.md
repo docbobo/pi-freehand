@@ -9,7 +9,7 @@ extension, so the two can be compared on the same tasks.
 As a Piglet (from this folder):
 
 ```sh
-pig --piglet ./freehand.yaml --approve
+pig --piglet ./freehand-gc.yaml --approve
 ```
 
 Without the Piglet, load only the extension:
@@ -48,12 +48,10 @@ pig -ne --approve -e .pig/extensions/freehand -p "Your prompt"
 | `.pig/themes/freehand.json` | the rig theme: Tokyo Night's hues with brighter ink, a readable dim, and a wider gap between text and accent |
 | `.pig/freehand/config.json` | optional: `bash_timeout_s` (default 120), `tool_output_max_chars` (default 40000) |
 | `scripts/test.sh` | runs the Go tests of every extension that has them against the SDK staged by `pig` |
-| `scripts/sync-extensions.sh` | re-copies `../pig-extensions/{prompt-arrow,tokyo-night,opencode-console}` and `../gc-hooks/.pig/extensions/gc-hooks` into `.pig/extensions/`, then validates both Piglets |
-| `freehand.yaml` | the Piglet: prompt, `bash` plus a `codemode` scope entry over it, no discovery, 4 loaded extensions, model `openrouter/deepseek/deepseek-v4.1-flash-1017` |
+| `scripts/sync-extensions.sh` | re-copies `../pig-extensions/{prompt-arrow,tokyo-night,opencode-console}` and `../gc-hooks/.pig/extensions/gc-hooks` into `.pig/extensions/`, then validates the Piglet |
 | `.pig/extensions/gc-hooks/` | native port of Gas City's `.pi/extensions/gc-hooks.js` |
-| `freehand-gc.yaml` | `freehand` plus the `gc-hooks` extension |
-| `Makefile` | syncs the extensions, then builds, verifies and checksums a signed binary per Piglet: `make` or `make freehand`, `make freehand-gc`, and `make all`; also `make sync`, `make test` and `make clean` |
-| `scripts/build.sh` | syncs the extensions, then builds, verifies and checksums a signed binary for the Piglet named as its first argument (default `freehand`) |
+| `freehand-gc.yaml` | the Piglet: prompt, `bash` plus a `codemode` scope entry over it, no discovery, 5 loaded extensions (including `gc-hooks`), model `openrouter/deepseek/deepseek-v4.1-flash-1017` |
+| `Makefile` | syncs the extensions, then builds, verifies and checksums the signed `freehand-gc` binary; also `make sync`, `make test` and `make clean` |
 
 ## How it maps onto Freehand
 
@@ -247,20 +245,16 @@ the previous `$0.0002` instead of zero.
 fused in, signs it, and verifies it:
 
 ```sh
-make                  # -> ./pig-freehand
-make freehand-gc      # -> ./pig-freehand-gc
+make                  # -> ./pig-freehand-gc
 make all              # every Piglet
 make PIGLET_OUT=/tmp/fh freehand-gc
-make PIG_SOURCE_ROOT=~/src/PiG PIGLET_KEY=~/.pig/freehand.key freehand
+make PIG_SOURCE_ROOT=~/src/PiG PIGLET_KEY=~/.pig/freehand.key freehand-gc
 ```
 
 The target names the Piglet (`<name>.yaml` in this folder); it defaults to
-`freehand`, and the output and checksum follow it (`pig-<name>`,
+`freehand-gc`, and the output and checksum follow it (`pig-<name>`,
 `pig-<name>.sha256`). The Makefile also drives the other scripts: `make sync`,
 `make test`, and `make clean`.
-
-`scripts/build.sh` remains available as a one-Piglet shortcut:
-`./scripts/build.sh [freehand|freehand-gc]` (default `freehand`).
 
 A native build compiles against the PiG source, so it needs a checkout of the
 PiG tag this binary reports (`pig version`; currently v0.9.0):
@@ -273,7 +267,7 @@ pig piglet keygen ~/.pig/freehand.key
 The Makefile defaults to `/home/admin/src/PiG` and `~/.pig/freehand.key`, and
 exits with a hint if either is missing. It removes an existing output first,
 because `pig piglet build` refuses to overwrite. `--format script` needs no
-source checkout and writes a launcher that runs this rig's `freehand.yaml` by
+source checkout and writes a launcher that runs this rig's `freehand-gc.yaml` by
 path; `--format image` needs `pig setup container`.
 
 ### Checksums
@@ -283,14 +277,46 @@ the digest. The binary digest changes on every rebuild (Go links in build
 metadata), so the sidecar, not the README, is the current value:
 
 ```sh
-sha256sum -c pig-freehand.sha256
+sha256sum -c pig-freehand-gc.sha256
 ```
 
 For a digest that only changes when the Piglet's inputs change, use the
 `piglet definition:` line that `pig piglet verify` prints (currently
-`sha256:4c214255…`). That digest covers `freehand.yaml` plus the resolved
+`sha256:1cc06096…`). That digest covers `freehand-gc.yaml` plus the resolved
 extensions, and is recorded inside the binary. `pig piglet verify` also prints
 the per-extension component hashes.
+
+### Publish 0.1.0
+
+`freehand-gc.yaml` sets `release.version: 0.1.0`. The checked-in release
+workflows build `linux/amd64`, `linux/arm64` and `darwin/arm64` binaries on
+native runners, attest them, and publish them as tag `v0.1.0` when that tag is
+pushed. The signing key's public half is `freehand-signing-key.pub`; the
+private half is the `PIGLET_SIGNING_KEY` repository secret (and
+`~/.pig/freehand.key` locally).
+
+```sh
+gh secret set PIGLET_SIGNING_KEY -R docbobo/pi-freehand < ~/.pig/freehand.key
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+A local dry run plans the same release without uploading anything:
+
+```sh
+PIG_SOURCE_ROOT=/home/admin/src/PiG pig piglet publish ./freehand-gc.yaml \
+  --to github --repo docbobo/pi-freehand --sign-key ~/.pig/freehand.key
+```
+
+Install it:
+
+```sh
+pig piglet trust add ./freehand-signing-key.pub
+pig piglet pull github:docbobo/pi-freehand@0.1.0
+```
+
+`pull` prints the installed Binary's path on its `binary:` line. The repository
+is private, so a consumer needs GitHub access to that release.
 
 ## gc-hooks
 
@@ -349,13 +375,14 @@ To go back to the stock Tokyo Night palette, set `"theme": "tokyo-night"` in
 
 ## The Piglet, and ignoring global settings
 
-`freehand.yaml` declares the same rig as a named Piglet (prompt, the `freehand`
-extension plus `prompt-arrow`, `tokyo-night` and `opencode-console` copied in by
-`scripts/sync-extensions.sh`, `tools: [bash]`, no ambient discovery, and the
-`openrouter/deepseek/deepseek-v4.1-flash-1017` model). Run it by path:
+`freehand-gc.yaml` declares the rig as a named Piglet (prompt, the `freehand`
+extension plus `gc-hooks`, `prompt-arrow`, `tokyo-night` and `opencode-console`
+copied in by `scripts/sync-extensions.sh`, `tools: [bash]`, no ambient
+discovery, and the `openrouter/deepseek/deepseek-v4.1-flash-1017` model). Run it
+by path:
 
 ```sh
-pig --piglet ./freehand.yaml --approve
+pig --piglet ./freehand-gc.yaml --approve
 ```
 
 A Piglet cannot ignore the global `~/.pig/agent/settings.json`. PiG merges that
@@ -376,5 +403,5 @@ directory holds a minimal `settings.json` (compaction off, `defaultTools:
 isolated run keeps the logins:
 
 ```sh
-pig --agent-dir ./.agent --piglet ./freehand.yaml --approve
+pig --agent-dir ./.agent --piglet ./freehand-gc.yaml --approve
 ```

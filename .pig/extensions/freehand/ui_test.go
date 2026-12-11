@@ -775,3 +775,25 @@ func TestHistoricalEditNotesAreNotReplayed(t *testing.T) {
 	}
 }
 
+func TestMarkdownTableRendering(t *testing.T) {
+	u := newUIState()
+	text := "| Process | PSS |\n|---|---:|\n| pig | 78 |\n| node cell | 125 |"
+	lines := stripANSI(strings.Join(u.markdown(uiBranch, uiPipe, text, 80), "\n"))
+	for _, want := range []string{
+		"╭───────────┬─────╮",
+		"│ Process   │ PSS │",
+		"├───────────┼─────┤",
+		"│ pig       │  78 │",
+		"│ node cell │ 125 │",
+		"╰───────────┴─────╯",
+	} {
+		if !strings.Contains(lines, want) {
+			t.Errorf("table missing %q:\n%s", want, lines)
+		}
+	}
+	for _, unwanted := range []string{"|---", "| Process |"} {
+		if strings.Contains(lines, unwanted) {
+			t.Errorf("table shows raw Markdown %q:\n%s", unwanted, lines)
+		}
+	}
+}

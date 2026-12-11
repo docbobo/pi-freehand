@@ -172,3 +172,14 @@ func TestAppendSystemPromptJoinsWithBlankLine(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestMailForTurnSkipsThePrimeTurn(t *testing.T) {
+	called := false
+	check := func() string { called = true; return "MAIL" }
+	if got := mailForTurn("PRIME", check); got != "" || called {
+		t.Fatalf("mailForTurn(prime) = %q, called = %v; want empty and no check", got, called)
+	}
+	if got := mailForTurn("", check); got != "MAIL" || !called {
+		t.Fatalf("mailForTurn(no prime) = %q, called = %v; want MAIL and a check", got, called)
+	}
+}
