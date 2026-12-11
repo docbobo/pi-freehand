@@ -51,6 +51,10 @@ func Extension() *sdk.Extension {
 
 	e.OnSessionStart(func(ctx sdk.Context, _ map[string]any) (any, error) {
 		s.startedAt = time.Now()
+		// D214: a thinking run that draws nothing (this model's reasoning is
+		// opaque, and Ctrl+T hides the rest) then leaves no label row and no
+		// spacer between the blocks around it. Live thinking still draws.
+		_ = ctx.OwnThinkingRuns(true)
 		s.reset()
 		s.seedTotals(ctx)
 		enforceLoadout(ctx)
@@ -82,6 +86,7 @@ func Extension() *sdk.Extension {
 		// Extensions loaded after this one can register tools behind our back,
 		// so the loadout is re-asserted for every run.
 		enforceLoadout(ctx)
+		_ = ctx.OwnThinkingRuns(true)
 
 		prompt, ok := renderSystemPrompt(ctx)
 		if !ok {
