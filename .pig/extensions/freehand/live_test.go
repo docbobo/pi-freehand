@@ -177,3 +177,37 @@ func TestTurnBlockDrawsTheRunningCallsTail(t *testing.T) {
 	endLiveTail("b")
 	b.end("b", false, false)
 }
+
+func TestRenderersDrawNothingOnAStaleContext(t *testing.T) {
+	b := newBashRun()
+	b.start("a", "ls")
+	lines, err := b.renderCall(sdk.Context{}, map[string]any{"command": "ls"}, sdk.ToolRenderContext{ToolCallID: "a"}, 80)
+	if err != nil || len(lines) != 0 {
+		t.Fatalf("renderCall on a stale context = %q, err %v", lines, err)
+	}
+	lines, err = b.renderResult(sdk.Context{}, sdk.ToolRenderResult{}, sdk.ToolRenderResultOptions{}, sdk.ToolRenderContext{ToolCallID: "a"}, 80)
+	if err != nil || len(lines) != 0 {
+		t.Fatalf("renderResult on a stale context = %q, err %v", lines, err)
+	}
+}
+
+func TestRefreshTailsStopsWhenTheContextIsStale(t *testing.T) {
+	b := newBashRun()
+	b.mu.Lock()
+	call := &bashCall{id: "a", command: "sleep 5"}
+	b.calls = append(b.calls, call)
+	b.byID["a"] = call
+	b.mu.Unlock()
+	b.rememberCtx("a", sdk.Context{})
+	redraws := 0
+	b.remember("a", func() { redraws++ })
+	tail := beginLiveTail("a")
+	defer endLiveTail("a")
+	_, _ = tail.Write([]byte("working\n"))
+	if b.refreshTails() {
+		t.Fatal("the ticker kept going on a stale context")
+	}
+	if redraws != 0 {
+		t.Fatalf("redrew %d times through a stale context", redraws)
+	}
+}

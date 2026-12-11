@@ -55,10 +55,14 @@ type bashRun struct {
 	// tailStop drives the ticker that shows a running command's last lines;
 	// it is nil when no ticker is running.
 	tailStop chan struct{}
+	// ctxs keeps the context each card drew with. The ticker checks it before
+	// redrawing: after a session replacement or reload the old context is
+	// stale, and asking the host to render with it panics.
+	ctxs map[string]sdk.Context
 }
 
 func newBashRun() *bashRun {
-	return &bashRun{byID: map[string]*bashCall{}, invalid: map[string]func(){}, summary: map[int]string{}, cache: map[string][]string{}, finished: map[int]bool{}}
+	return &bashRun{byID: map[string]*bashCall{}, invalid: map[string]func(){}, summary: map[int]string{}, cache: map[string][]string{}, finished: map[int]bool{}, ctxs: map[string]sdk.Context{}}
 }
 
 func (b *bashRun) reset() {
@@ -69,6 +73,7 @@ func (b *bashRun) reset() {
 	b.calls = nil
 	b.byID = map[string]*bashCall{}
 	b.invalid = map[string]func(){}
+	b.ctxs = map[string]sdk.Context{}
 	b.summary = map[int]string{}
 	b.cache = map[string][]string{}
 	b.finished = map[int]bool{}
@@ -467,21 +472,61 @@ func (b *bashRun) install(e *sdk.Extension) {
 		b.newTurn()
 		return nil, nil
 	})
+	e.OnEvent(sdk.EventSessionShutdown, func(_ sdk.Context, _ map[string]any) (any, error) {
+		b.haltTail()
+		return nil, nil
+	})
 }
 
 func (b *bashRun) renderCall(ctx sdk.Context, args map[string]any, render sdk.ToolRenderContext, width int) ([]string, error) {
 	id := render.ToolCallID
+	b.rememberCtx(id, ctx)
 	b.remember(id, render.Invalidate)
-	return b.callLines(ctx.UITheme(), width, render.OutputPad, id, stringValue(args["command"])), nil
+	theme, ok := activeTheme(ctx)
+	if !ok {
+		return nil, nil
+	}
+	return b.callLines(theme, width, render.OutputPad, id, stringValue(args["command"])), nil
 }
 
 func (b *bashRun) renderResult(ctx sdk.Context, result sdk.ToolRenderResult, options sdk.ToolRenderResultOptions, render sdk.ToolRenderContext, width int) ([]string, error) {
 	id := render.ToolCallID
+	b.rememberCtx(id, ctx)
 	b.remember(id, render.Invalidate)
 	expanded := options.Expanded || render.Expanded
 	command := stringValue(render.Args["command"])
 	lang := strings.ToLower(strings.TrimSpace(stringValue(render.Args["lang"])))
-	return b.resultLines(ctx.UITheme(), width, render.OutputPad, id, command, lang, result.Content, expanded), nil
+	theme, ok := activeTheme(ctx)
+	if !ok {
+		return nil, nil
+	}
+	return b.resultLines(theme, width, render.OutputPad, id, command, lang, result.Content, expanded), nil
+}
+
+// activeTheme returns the card's theme, or false once the context is stale.
+// A ticker can arm a render just as the user replaces or reloads the session;
+// the host then asks for that old card with its captured context, which the
+// SDK refuses. Drawing nothing is better than one recovered panic per frame.
+func activeTheme(ctx sdk.Context) (theme sdk.UITheme, ok bool) {
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	return ctx.UITheme(), true
+}
+
+// rememberCtx keeps the card's context for the ticker.
+func (b *bashRun) rememberCtx(id string, ctx sdk.Context) {
+	if id == "" {
+		return
+	}
+	b.mu.Lock()
+	if b.ctxs == nil {
+		b.ctxs = map[string]sdk.Context{}
+	}
+	b.ctxs[id] = ctx
+	b.mu.Unlock()
 }
 
 // callLines draws a running card's command only while no other card can draw

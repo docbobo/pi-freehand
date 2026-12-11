@@ -5,6 +5,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
 )
 
 // liveTailBytes bounds what a running command keeps for the transcript. Only
@@ -138,6 +140,18 @@ func (b *bashRun) animateTail(stop chan struct{}) {
 	}
 }
 
+// haltTail ends the ticker whether or not a call is running. Session shutdown
+// uses it: the ticker must not arm renders for a session that is going away.
+func (b *bashRun) haltTail() {
+	b.mu.Lock()
+	stop := b.tailStop
+	b.tailStop = nil
+	b.mu.Unlock()
+	if stop != nil {
+		close(stop)
+	}
+}
+
 // stopTail ends the ticker once no call is running.
 func (b *bashRun) stopTail() {
 	b.mu.Lock()
@@ -184,7 +198,12 @@ func (b *bashRun) refreshTails() bool {
 		}
 	}
 	redraw := make([]func(), 0, len(blocks))
+	stale := false
 	for _, id := range blocks {
+		if ctx, ok := b.ctxs[id]; ok && !contextActive(ctx) {
+			stale = true
+			continue
+		}
 		if f := b.invalid[id]; f != nil {
 			redraw = append(redraw, f)
 		}
@@ -193,5 +212,19 @@ func (b *bashRun) refreshTails() bool {
 	for _, f := range redraw {
 		f()
 	}
-	return running
+	// Once the session was replaced or reloaded, this instance is orphaned:
+	// stop redrawing its cards with the old context.
+	return running && !stale
+}
+
+// contextActive reports whether the context still belongs to the live session.
+// The SDK panics on a stale one instead of returning a flag, so probe a getter.
+func contextActive(ctx sdk.Context) (ok bool) {
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	_ = ctx.Mode()
+	return true
 }
