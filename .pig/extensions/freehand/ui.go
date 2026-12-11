@@ -255,6 +255,10 @@ func (s *state) startUI(ctx sdk.Context) {
 			if u.expanded {
 				u.flash = "Showing every command and its output · ctrl+o to fold"
 			} else {
+				// Folding shortens the transcript; the old offset can be
+				// far outside it. Return to the live tail, as a terminal
+				// does after a redraw.
+				u.scroll = 0
 				u.flash = "Folded shell commands · ctrl+o to show every command"
 			}
 			u.flashUntil = time.Now().Add(2 * time.Second)
