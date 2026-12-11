@@ -2,7 +2,7 @@ name: freehand-gc
 description: "Freehand-on-PiG test rig with Gas City hooks"
 
 release:
-  version: 0.1.2
+  version: 0.1.3
 
 model:
   provider: openrouter
