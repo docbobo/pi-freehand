@@ -26,7 +26,8 @@ PIGLET_KEY ?= $(HOME)/.pig/freehand.key
 PIGLET_OUT ?= $(CURDIR)/pig-$(PIGLET)
 
 MANIFEST := $(PIGLET).yaml
-PIGLETS := $(patsubst %.yaml,%,$(wildcard *.yaml))
+# freehand-base.yaml is shared source, not a shipped Binary.
+PIGLETS := $(filter-out freehand-base,$(patsubst %.yaml,%,$(wildcard *.yaml)))
 
 .DEFAULT_GOAL := build
 
@@ -38,7 +39,7 @@ all: $(PIGLETS)
 $(PIGLETS):
 	@$(MAKE) --no-print-directory PIGLET=$@ build
 
-build: check sync
+build: check
 	rm -f "$(PIGLET_OUT)"
 	PIG_SOURCE_ROOT="$(PIG_SOURCE_ROOT)" $(PIG) piglet build "$(MANIFEST)" \
 		--format binary --out "$(PIGLET_OUT)" --sign-key "$(PIGLET_KEY)"

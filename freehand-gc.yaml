@@ -1,47 +1,12 @@
 name: freehand-gc
-description: "Freehand-on-PiG test rig with Gas City hooks"
+description: "FreeHand-on-PiG with Gas City hooks"
+
+extends:
+  source: local:./freehand-base.yaml
 
 release:
-  version: 0.1.4
-
-model:
-  provider: openrouter
-  name: deepseek/deepseek-v4.1-flash-1017
-
-systemPrompt:
-  file: ./.pig/freehand/prompt.md
+  version: 0.1.5
 
 extensions:
-  - name: codemode
-    tools: [codemode]
-  - name: freehand
-    origins: [local:./.pig/extensions/freehand]
   - name: gc-hooks
     origins: [local:./.pig/extensions/gc-hooks]
-  - name: prompt-arrow
-    origins: [local:./.pig/extensions/prompt-arrow]
-  - name: tokyo-night
-    origins: [local:./.pig/extensions/tokyo-night]
-  - name: opencode-console
-    origins: [local:./.pig/extensions/opencode-console]
-
-tools: [bash]
-
-settings:
-  quietStartup: true
-  tuiMode: fullscreen
-  theme: tokyo-night
-
-themes:
-  - name: tokyo-night
-    origins: [local:./.pig/extensions/tokyo-night/assets/themes/tokyo-night.json]
-  - name: tokyo-night-storm
-    origins: [local:./.pig/extensions/tokyo-night/assets/themes/tokyo-night-storm.json]
-  - name: tokyo-night-moon
-    origins: [local:./.pig/extensions/tokyo-night/assets/themes/tokyo-night-moon.json]
-  - name: tokyo-night-day
-    origins: [local:./.pig/extensions/tokyo-night/assets/themes/tokyo-night-day.json]
-
-discovery:
-  extensions: []
-  skills: []

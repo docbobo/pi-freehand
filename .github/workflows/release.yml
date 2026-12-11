@@ -6,13 +6,29 @@ on:
 
 jobs:
   release:
+    name: ${{ matrix.piglet }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - piglet: freehand.yaml
+            tag-prefix: freehand/
+            artifact-prefix: freehand
+          - piglet: freehand-gc.yaml
+            tag-prefix: freehand-gc/
+            artifact-prefix: freehand-gc
+          - piglet: freehand-opencode.yaml
+            tag-prefix: freehand-opencode/
+            artifact-prefix: freehand-opencode
     uses: ./.github/workflows/piglet-release.yml
     permissions:
       contents: write
       id-token: write
       attestations: write
     with:
-      piglet: freehand-gc.yaml
+      piglet: ${{ matrix.piglet }}
+      tag-prefix: ${{ matrix.tag-prefix }}
+      artifact-prefix: ${{ matrix.artifact-prefix }}
       pig-ref: v0.9.0
       targets: >-
         [{"goos":"linux","goarch":"amd64","runner":"ubuntu-24.04"},

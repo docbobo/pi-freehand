@@ -1,0 +1,14 @@
+name: freehand-opencode
+description: "FreeHand-on-PiG with OpenCode Console and Gas City hooks"
+
+extends:
+  source: local:./freehand-base.yaml
+
+release:
+  version: 0.1.5
+
+extensions:
+  - name: gc-hooks
+    origins: [local:./.pig/extensions/gc-hooks]
+  - name: opencode-console
+    origins: [local:./.pig/extensions/opencode-console]

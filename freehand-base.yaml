@@ -1,0 +1,36 @@
+name: freehand-base
+description: "FreeHand-on-PiG common layer"
+
+systemPrompt:
+  file: ./.pig/freehand/prompt.md
+
+extensions:
+  - name: codemode
+    tools: [codemode]
+  - name: freehand
+    origins: [local:./.pig/extensions/freehand]
+  - name: prompt-arrow
+    origins: [local:./.pig/extensions/prompt-arrow]
+  - name: tokyo-night
+    origins: [local:./.pig/extensions/tokyo-night]
+
+tools: [bash]
+
+settings:
+  quietStartup: true
+  tuiMode: fullscreen
+  theme: tokyo-night
+
+themes:
+  - name: tokyo-night
+    origins: [local:./.pig/extensions/tokyo-night/assets/themes/tokyo-night.json]
+  - name: tokyo-night-storm
+    origins: [local:./.pig/extensions/tokyo-night/assets/themes/tokyo-night-storm.json]
+  - name: tokyo-night-moon
+    origins: [local:./.pig/extensions/tokyo-night/assets/themes/tokyo-night-moon.json]
+  - name: tokyo-night-day
+    origins: [local:./.pig/extensions/tokyo-night/assets/themes/tokyo-night-day.json]
+
+discovery:
+  extensions: []
+  skills: []

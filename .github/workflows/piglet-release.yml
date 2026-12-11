@@ -47,6 +47,16 @@ on:
         required: false
         type: string
         default: MichaelKinsy/PiG
+      tag-prefix:
+        description: GitHub tag namespace for this Piglet, such as freehand/
+        required: false
+        type: string
+        default: ""
+      artifact-prefix:
+        description: Path-safe prefix that keeps this Piglet's artifacts apart in a shared run
+        required: false
+        type: string
+        default: piglet
       targets:
         description: JSON list of build targets, each with goos, goarch, and a native runner label
         required: false
@@ -130,7 +140,7 @@ jobs:
       - name: Keep the Binary for publication
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: piglet-binary-${{ matrix.goos }}-${{ matrix.goarch }}
+          name: piglet-binary-${{ inputs.artifact-prefix }}--${{ matrix.goos }}-${{ matrix.goarch }}
           path: dist/*
           if-no-files-found: error
           retention-days: 7
@@ -163,7 +173,7 @@ jobs:
       - name: Collect every target's Binary
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: piglet-binary-*
+          pattern: piglet-binary-${{ inputs.artifact-prefix }}--*
           path: dist
           merge-multiple: true
       - name: Publish
@@ -171,6 +181,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PIGLET: ${{ inputs.piglet }}
+          TAG_PREFIX: ${{ inputs.tag-prefix }}
           PIGLET_SIGNING_KEY: ${{ secrets.piglet-signing-key }}
           PIG_HOME: ${{ runner.temp }}/pig-home
         run: |
@@ -179,5 +190,7 @@ jobs:
           trap 'rm -f "$key"' EXIT
           umask 077
           printf '%s\n' "$PIGLET_SIGNING_KEY" > "$key"
-          ./.pig-bin/pig piglet publish "$PIGLET" --to github --repo "$GITHUB_REPOSITORY" \
-            --sign-key "$key" --artifacts dist --commit "$GITHUB_SHA" --yes --no-input
+          args=(piglet publish "$PIGLET" --to github --repo "$GITHUB_REPOSITORY" \
+            --sign-key "$key" --artifacts dist --commit "$GITHUB_SHA" --yes --no-input)
+          if [[ -n "$TAG_PREFIX" ]]; then args+=(--tag-prefix "$TAG_PREFIX"); fi
+          ./.pig-bin/pig "${args[@]}"

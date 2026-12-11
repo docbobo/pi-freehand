@@ -1,0 +1,8 @@
+name: freehand
+description: "FreeHand-on-PiG, without Gas City hooks or OpenCode Console"
+
+extends:
+  source: local:./freehand-base.yaml
+
+release:
+  version: 0.1.5
