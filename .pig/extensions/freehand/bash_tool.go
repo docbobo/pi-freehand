@@ -31,7 +31,7 @@ func bashToolDefinition() sdk.ToolDefinition {
 		Parameters: sdk.Schema{
 			"type": "object",
 			"properties": map[string]any{
-				"command": map[string]any{"type": "string"},
+				"command":   map[string]any{"type": "string"},
 				"timeout_s": map[string]any{"type": "integer", "description": "seconds before the command is killed"},
 				"lang": map[string]any{"type": "string", "description": "optional language of the output for syntax highlighting " +
 					"(for example go, json or diff); inferred from the command when omitted"},
