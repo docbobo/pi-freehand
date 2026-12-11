@@ -170,6 +170,13 @@ func (s *state) startUI(ctx sdk.Context) {
 	// The overlay does not capture the keyboard, so PiG's editor keeps typing,
 	// Enter, history and paste. Only the scroll keys are taken here.
 	if unsub, err := ctx.OnTerminalInput(func(data string) sdk.TerminalInputResult {
+		// Raw listeners receive Kitty key releases too. Acting on one runs
+		// the shortcut twice: ctrl+o flips back to its old state, a page key
+		// jumps twice, and Enter or Escape hides and immediately restores
+		// the overlay.
+		if sdktui.IsKeyRelease(data) {
+			return sdk.TerminalInputResult{}
+		}
 		u.mu.Lock()
 		active := u.handle != nil && !u.closed
 		resume := u.dialogPending
