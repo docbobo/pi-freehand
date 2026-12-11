@@ -22,6 +22,9 @@ type bashCall struct {
 	command string
 	done    bool
 	failed  bool
+	// aborted marks a call PiG ended because the user stopped the run; it is
+	// not a command failure, and the turn closes as Interrupted.
+	aborted bool
 	// output is the result text, kept so the turn's block can draw every
 	// finished command's output in the expanded view from one card.
 	output     string
@@ -109,7 +112,9 @@ func (b *bashRun) seedTranscript(path string) {
 		case "toolResult":
 			if call := b.byID[stringValue(entry["toolCallId"])]; call != nil {
 				failed, _ := entry["isError"].(bool)
-				call.done, call.failed = true, failed
+				call.done = true
+				call.aborted = resultAborted(entry)
+				call.failed = failed && !call.aborted
 			}
 		}
 	}
@@ -189,7 +194,7 @@ func (b *bashRun) blockCard(id string) string {
 
 // end marks a call finished. The turn's summary moves to this card, so the card
 // that drew the summary before is redrawn without it.
-func (b *bashRun) end(id string, failed bool) {
+func (b *bashRun) end(id string, failed, aborted bool) {
 	if id == "" {
 		return
 	}
@@ -200,7 +205,8 @@ func (b *bashRun) end(id string, failed bool) {
 		return
 	}
 	oldBlock := b.blockCardLocked(call.turn)
-	call.done, call.failed = true, failed
+	call.done, call.aborted = true, aborted
+	call.failed = failed && !aborted
 	prev := b.summary[call.turn]
 	next := b.lastDoneLocked(call.turn)
 	b.summary[call.turn] = next
@@ -248,6 +254,51 @@ func (b *bashRun) summaryCard(id string) bool {
 		return false
 	}
 	return b.lastDoneLocked(call.turn) == id
+}
+
+// resultAborted reports whether a bash result was cut short: our bash tool
+// marks a process it killed on an aborted context with details.killed, and a
+// result PiG itself aborts carries its notice in the text.
+func resultAborted(result map[string]any) bool {
+	if details, ok := result["details"].(map[string]any); ok {
+		if killed, _ := details["killed"].(bool); killed {
+			return true
+		}
+	}
+	return abortedResult(resultContentText(result["content"]))
+}
+
+// abortedResult reports whether a tool result is PiG's abort notice.
+func abortedResult(text string) bool {
+	text = strings.TrimSpace(text)
+	return strings.HasPrefix(text, "Operation aborted") || strings.HasPrefix(text, "Aborted after ")
+}
+
+// resultContentText joins the text blocks of a result content value.
+func resultContentText(content any) string {
+	var parts []string
+	for _, raw := range listValue(content) {
+		if block, ok := raw.(map[string]any); ok && stringValue(block["type"]) == "text" {
+			parts = append(parts, stringValue(block["text"]))
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// turnAborted reports whether any call in the card's turn was aborted.
+func (b *bashRun) turnAborted(id string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	call := b.byID[id]
+	if call == nil {
+		return false
+	}
+	for _, c := range b.calls {
+		if c.turn == call.turn && c.aborted {
+			return true
+		}
+	}
+	return false
 }
 
 // turnFinished reports whether the card's turn has ended.
@@ -380,7 +431,8 @@ func (b *bashRun) install(e *sdk.Extension) {
 			return nil, nil
 		}
 		isError, _ := data["isError"].(bool)
-		b.end(stringValue(data["toolCallId"]), isError)
+		result, _ := data["result"].(map[string]any)
+		b.end(stringValue(data["toolCallId"]), isError, resultAborted(result))
 		return nil, nil
 	})
 	e.OnEvent(sdk.EventBeforeAgentStart, func(_ sdk.Context, _ map[string]any) (any, error) {
@@ -476,6 +528,13 @@ func (b *bashRun) turnBlock(theme sdk.UITheme, width, pad int, id string, expand
 	}
 	if cut {
 		out = append(out, padding(pad)+theme.Fg("dim", "\u2026 output truncated"))
+	}
+	if b.turnAborted(id) {
+		// The user stopped the run: no tick and no invented count, just the
+		// FreeHand prompt to redirect the model.
+		mark := padding(pad) + theme.Fg("dim", bashElbow) + " "
+		out = append(out, mark+theme.Fg("accent", "Interrupted")+theme.Fg("dim", " · tell the model what to do instead"))
+		return out
 	}
 	if !b.turnFinished(id) {
 		return out // still running: the block stays open

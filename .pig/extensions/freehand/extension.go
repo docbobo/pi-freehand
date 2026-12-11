@@ -71,6 +71,17 @@ func Extension() *sdk.Extension {
 		return nil, nil
 	})
 
+	e.OnEvent(sdk.EventMessageEnd, func(_ sdk.Context, data map[string]any) (any, error) {
+		// The turn's block already closes with "Interrupted · tell the model
+		// what to do instead"; PiG would add its own "Operation aborted" line
+		// under it for an aborted assistant message with no content. The abort
+		// still reaches the session and the next request; only the empty
+		// message's terminal-error label is dropped.
+		message, _ := data["message"].(map[string]any)
+		dropEmptyAbort(message)
+		return nil, nil
+	})
+
 	e.OnEvent(sdk.EventAgentEnd, func(ctx sdk.Context, _ map[string]any) (any, error) {
 		s.installFooter(ctx)
 		s.bash.endTurn()
@@ -340,6 +351,29 @@ func messagesFrom(value any) []map[string]any {
 		}
 	}
 	return messages
+}
+
+// dropEmptyAbort rewrites an aborted assistant message that carries no text:
+// the turn block already says Interrupted, and PiG's terminal-error line would
+// only repeat it. The abort itself still reaches the session.
+func dropEmptyAbort(message map[string]any) {
+	if message == nil || stringValue(message["stopReason"]) != "aborted" || !emptyContent(message["content"]) {
+		return
+	}
+	message["stopReason"] = "stop"
+	delete(message, "errorMessage")
+}
+
+// emptyContent reports whether a message's content is absent or only blank
+// text blocks, as an aborted assistant message's is.
+func emptyContent(content any) bool {
+	for _, raw := range listValue(content) {
+		block, _ := raw.(map[string]any)
+		if stringValue(block["type"]) != "text" || strings.TrimSpace(stringValue(block["text"])) != "" {
+			return false
+		}
+	}
+	return true
 }
 
 func messageList(messages []map[string]any) []any {

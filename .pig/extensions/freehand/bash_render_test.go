@@ -37,7 +37,7 @@ func TestBashRunSummaryMovesToLastDone(t *testing.T) {
 	b.remember("a", func() { invalidated = append(invalidated, "a") })
 	b.remember("b", func() { invalidated = append(invalidated, "b") })
 
-	b.end("a", false)
+	b.end("a", false, false)
 	invalidated = nil
 	if !b.summaryCard("a") {
 		t.Fatal("first finished call did not draw the summary")
@@ -45,7 +45,7 @@ func TestBashRunSummaryMovesToLastDone(t *testing.T) {
 	if b.summaryCard("b") {
 		t.Fatal("running call drew the summary")
 	}
-	b.end("b", true)
+	b.end("b", true, false)
 	if b.summaryCard("a") {
 		t.Fatal("summary stayed on the earlier call")
 	}
@@ -71,7 +71,7 @@ func TestBashRenderCollapsesFinishedCalls(t *testing.T) {
 	if lines := b.callLines(sdk.UITheme{}, 80, 0, "a", "rg foo"); len(lines) != 1 || !strings.Contains(lines[0], "rg foo") {
 		t.Fatalf("running call = %v", lines)
 	}
-	b.end("a", false)
+	b.end("a", false, false)
 	if lines := b.callLines(sdk.UITheme{}, 80, 0, "a", "rg foo"); len(lines) != 0 {
 		t.Fatalf("finished call = %v, want the block card to draw it", lines)
 	}
@@ -93,6 +93,31 @@ func TestBashRenderCollapsesFinishedCalls(t *testing.T) {
 	if len(output) != 5 || !strings.Contains(output[0], "rg foo") || !strings.Contains(output[1], "out") ||
 		!strings.Contains(output[2], "more") || strings.TrimSpace(output[3]) != bashPipe || !strings.Contains(output[4], bashElbow) {
 		t.Fatalf("expanded block = %v", output)
+	}
+}
+
+func TestBashAbortClosesAsInterrupted(t *testing.T) {
+	if !abortedResult("Operation aborted") || !abortedResult("Aborted after 2 retry attempts") || abortedResult("out\n[exit 1, 0.0s]") {
+		t.Fatal("abortedResult did not recognise the abort notices")
+	}
+	if !resultAborted(map[string]any{"details": map[string]any{"killed": true}, "content": []any{map[string]any{"type": "text", "text": "[killed after 120s timeout]"}}}) {
+		t.Fatal("a killed result was not read as aborted")
+	}
+	b := newBashRun()
+	b.start("a", "sleep 60")
+	b.end("a", true, true)
+	b.endTurn()
+	lines := b.resultLines(sdk.UITheme{}, 80, 0, "a", "", "", nil, false)
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "Interrupted") || !strings.Contains(joined, "tell the model what to do instead") {
+		t.Fatalf("aborted block = %q", joined)
+	}
+	if strings.Contains(joined, "\u2713") || strings.Contains(joined, "Ran 1 shell command") || strings.Contains(joined, "1 failed") {
+		t.Fatalf("aborted block invented a result: %q", joined)
+	}
+	commands, failed, active := b.turnSummary("a")
+	if len(commands) != 1 || failed != 0 || active {
+		t.Fatalf("aborted turn = %v failed=%d active=%v", commands, failed, active)
 	}
 }
 
@@ -148,7 +173,7 @@ func TestBashHighlightIsCached(t *testing.T) {
 func TestBashOutputLanguageOverride(t *testing.T) {
 	b := newBashRun()
 	b.start("a", "ls")
-	b.end("a", false)
+	b.end("a", false, false)
 	lines := b.resultLines(sdk.UITheme{}, 80, 0, "a", "ls", "json", []map[string]any{{"type": "text", "text": "{\"a\": 1}"}}, true)
 	found := false
 	for _, line := range lines {
@@ -195,8 +220,8 @@ func TestBashExpandedBlockKeepsTheTree(t *testing.T) {
 	b := newBashRun()
 	b.start("a", "ls")
 	b.start("b", "rg foo")
-	b.end("a", false)
-	b.end("b", false)
+	b.end("a", false, false)
+	b.end("b", false, false)
 	b.resultLines(sdk.UITheme{}, 80, 0, "a", "ls", "", []map[string]any{{"type": "text", "text": "scripts"}}, false)
 	b.resultLines(sdk.UITheme{}, 80, 0, "b", "rg foo", "", []map[string]any{{"type": "text", "text": "a.go:1:x"}}, false)
 	b.endTurn()
@@ -218,11 +243,11 @@ func TestBashExpandedBlockKeepsTheTree(t *testing.T) {
 func TestBashRunGroupsTurns(t *testing.T) {
 	b := newBashRun()
 	b.start("a", "ls")
-	b.end("a", false)
+	b.end("a", false, false)
 	b.endTurn()
 	b.newTurn()
 	b.start("b", "rg x")
-	b.end("b", false)
+	b.end("b", false, false)
 	if !b.summaryCard("a") || !b.summaryCard("b") {
 		t.Fatal("a new turn moved the earlier turn's summary")
 	}
