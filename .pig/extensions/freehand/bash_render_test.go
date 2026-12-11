@@ -72,10 +72,11 @@ func TestBashRenderCollapsesFinishedCalls(t *testing.T) {
 	if lines := b.callLines(sdk.UITheme{}, 80, 0, "a", "rg foo", true); len(lines) != 1 {
 		t.Fatalf("expanded call = %v", lines)
 	}
-	if lines := b.resultLines(sdk.UITheme{}, 80, 0, "a", "rg foo", "", nil, false); len(lines) != 2 ||
-		!strings.Contains(lines[0], "rg foo") || !strings.Contains(lines[0], bashPipe) ||
-		!strings.Contains(lines[1], "Searched for 1 pattern") || !strings.Contains(lines[1], bashElbow+" ") || !strings.Contains(lines[1], "\u2713") {
-		t.Fatalf("summary block = %v, want the command under the pipe and the elbow and tick", lines)
+	if lines := b.resultLines(sdk.UITheme{}, 80, 0, "a", "rg foo", "", nil, false); len(lines) != 3 ||
+		!strings.Contains(lines[0], "rg foo") || !strings.Contains(lines[0], bashBranch) ||
+		strings.TrimSpace(lines[1]) != bashPipe ||
+		!strings.Contains(lines[2], "Searched for 1 pattern") || !strings.Contains(lines[2], bashElbow) || !strings.Contains(lines[2], "\u2713") {
+		t.Fatalf("summary block = %v, want the command under a branch, a pipe spacer and the elbow and tick", lines)
 	}
 	empty := b.resultLines(sdk.UITheme{}, 80, 0, "b", "cat x", "", nil, false)
 	if len(empty) != 0 {
@@ -154,10 +155,10 @@ func TestBashRunGroupsTurns(t *testing.T) {
 	if !b.summaryCard("a") || !b.summaryCard("b") {
 		t.Fatal("a new turn moved the earlier turn's summary")
 	}
-	if lines := b.resultLines(sdk.UITheme{}, 100, 0, "a", "ls", "", nil, false); len(lines) != 2 || !strings.Contains(lines[1], "Listed 1 directory") {
+	if lines := b.resultLines(sdk.UITheme{}, 100, 0, "a", "ls", "", nil, false); len(lines) != 3 || !strings.Contains(lines[2], "Listed 1 directory") {
 		t.Fatalf("first turn summary = %v", lines)
 	}
-	if lines := b.resultLines(sdk.UITheme{}, 100, 0, "b", "rg x", "", nil, false); len(lines) != 2 || !strings.Contains(lines[1], "Searched for 1 pattern") {
+	if lines := b.resultLines(sdk.UITheme{}, 100, 0, "b", "rg x", "", nil, false); len(lines) != 3 || !strings.Contains(lines[2], "Searched for 1 pattern") {
 		t.Fatalf("second turn summary = %v", lines)
 	}
 }

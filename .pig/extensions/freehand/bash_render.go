@@ -282,8 +282,11 @@ func (b *bashRun) callLines(theme sdk.UITheme, width, pad int, id, command strin
 	if command == "" {
 		return nil
 	}
-	line := b.commandLine(theme, width, pad, "cmd:"+id, command, "accent")
-	return []string{line}
+	token := "accent"
+	if call != nil && call.done {
+		token = "dim"
+	}
+	return []string{b.commandLine(theme, width, pad, "cmd:"+id, command, token)}
 }
 
 // resultLines draws the output only when expanded, and the turn's summary when
@@ -304,6 +307,7 @@ func (b *bashRun) resultLines(theme sdk.UITheme, width, pad int, id, command, la
 			continue // a running card draws its own line
 		}
 		out = append(out, b.commandLine(theme, width, pad, "blk:"+call.id, call.command, "dim"))
+		out = append(out, padding(pad)+theme.Fg("dim", bashPipe))
 	}
 	commands, failed, active := b.turnSummary(id)
 	text := bashSummaryText(commands, failed, active)
@@ -327,7 +331,7 @@ func (b *bashRun) resultLines(theme sdk.UITheme, width, pad int, id, command, la
 	return out
 }
 
-// commandLine is "│  $ command", syntax-highlighted, cut to the width.
+// commandLine is "├─ $ command", syntax-highlighted, cut to the width.
 func (b *bashRun) commandLine(theme sdk.UITheme, width, pad int, key, command, token string) string {
 	commandText := ""
 	if highlighted := b.highlighted(key, theme.Name, command, "bash"); len(highlighted) > 0 {
@@ -335,7 +339,7 @@ func (b *bashRun) commandLine(theme sdk.UITheme, width, pad int, key, command, t
 	} else {
 		commandText = strings.TrimSpace(strings.SplitN(command, "\n", 2)[0])
 	}
-	line := padding(pad) + theme.Fg("dim", bashPipe) + "  " + theme.Fg(token, "$ ") + commandText
+	line := padding(pad) + theme.Fg("dim", bashBranch) + " " + theme.Fg(token, "$ ") + commandText
 	return sdktui.TruncateToWidth(line, width, "", false)
 }
 
@@ -367,12 +371,14 @@ func (b *bashRun) outputLines(theme sdk.UITheme, width, pad int, id, command, la
 	if len(lines) == 0 {
 		lines = strings.Split(strings.ReplaceAll(body, "\t", "   "), "\n")
 	}
+	prefix := padding(pad) + theme.Fg("dim", bashPipe) + "    "
+	prefixW := sdktui.VisibleWidth(prefix)
 	out := make([]string, 0, min(len(lines), 500))
 	for i, line := range lines {
 		if i >= 500 {
 			break
 		}
-		out = append(out, padding(pad)+sdktui.TruncateToWidth(line, max(1, width-pad), "", false))
+		out = append(out, prefix+sdktui.TruncateToWidth(line, max(1, width-prefixW), "", false))
 	}
 	return out
 }
@@ -490,8 +496,9 @@ func isDigits(s string) bool {
 // The lines hang off a tree mark, as in FreeHand's thread: commands under a
 // dim "│", the turn's summary closing it with "╰─ ✓".
 const (
-	bashPipe  = "\u2502"
-	bashElbow = "\u2570\u2500"
+	bashBranch = "\u251c\u2500"
+	bashPipe   = "\u2502"
+	bashElbow  = "\u2570\u2500"
 )
 
 func itoa(n int) string { return strconv.Itoa(n) }
