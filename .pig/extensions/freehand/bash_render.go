@@ -138,13 +138,53 @@ func (b *bashRun) start(id, command string) {
 		return
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if _, ok := b.byID[id]; ok {
+		b.mu.Unlock()
 		return
 	}
 	call := &bashCall{turn: b.turn, id: id, command: command}
 	b.calls = append(b.calls, call)
 	b.byID[id] = call
+	// The block draws running commands as rows, so it has to redraw when one
+	// starts: otherwise the card of the running command would draw itself and
+	// leave the host's blank row inside the tree.
+	redraw := b.invalid[b.blockCardLocked(call.turn)]
+	b.mu.Unlock()
+	if redraw != nil {
+		redraw()
+	}
+}
+
+// blockCardLocked is the card that draws the turn's rows: its last finished
+// call, or the first call still running before anything has finished.
+func (b *bashRun) blockCardLocked(turn int) string {
+	last, first := "", ""
+	for _, call := range b.calls {
+		if call.turn != turn {
+			continue
+		}
+		if first == "" {
+			first = call.id
+		}
+		if call.done {
+			last = call.id
+		}
+	}
+	if last != "" {
+		return last
+	}
+	return first
+}
+
+// blockCard is the card that draws the call's turn.
+func (b *bashRun) blockCard(id string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	call := b.byID[id]
+	if call == nil {
+		return ""
+	}
+	return b.blockCardLocked(call.turn)
 }
 
 // end marks a call finished. The turn's summary moves to this card, so the card
@@ -159,18 +199,19 @@ func (b *bashRun) end(id string, failed bool) {
 		b.mu.Unlock()
 		return
 	}
+	oldBlock := b.blockCardLocked(call.turn)
 	call.done, call.failed = true, failed
 	prev := b.summary[call.turn]
 	next := b.lastDoneLocked(call.turn)
 	b.summary[call.turn] = next
+	newBlock := b.blockCardLocked(call.turn)
 	var redraw []func()
-	if prev != "" && prev != next {
-		if f := b.invalid[prev]; f != nil {
-			redraw = append(redraw, f)
+	for _, id := range []string{oldBlock, prev, next, newBlock} {
+		if id != "" {
+			if f := b.invalid[id]; f != nil {
+				redraw = append(redraw, f)
+			}
 		}
-	}
-	if f := b.invalid[next]; f != nil {
-		redraw = append(redraw, f)
 	}
 	b.mu.Unlock()
 	for _, f := range redraw {
@@ -363,25 +404,37 @@ func (b *bashRun) renderResult(ctx sdk.Context, result sdk.ToolRenderResult, opt
 	return b.resultLines(ctx.UITheme(), width, render.OutputPad, id, command, lang, result.Content, expanded), nil
 }
 
-// callLines draws the running card's command. A finished card draws nothing
-// while collapsed: its turn's summary stands in for it.
+// callLines draws a running card's command only while no other card can draw
+// the block. Once the turn has a finished call, the block card draws the
+// running commands too, so the host's blank row never falls inside the tree.
 func (b *bashRun) callLines(theme sdk.UITheme, width, pad int, id, command string) []string {
 	b.mu.Lock()
 	call := b.byID[id]
-	b.mu.Unlock()
-	if call != nil {
-		command = call.command
-		if call.done {
-			// The turn's last finished card draws the whole block in both
-			// views, so the cards before it draw nothing: a card of its own
-			// would leave the host's blank row between the block's rows.
+	if call == nil {
+		b.mu.Unlock()
+		if command == "" {
 			return nil
 		}
+		return []string{b.commandLine(theme, width, pad, "cmd:"+id, command, "accent")}
 	}
-	if command == "" {
+	block := b.blockCardLocked(call.turn)
+	var running []*bashCall
+	for _, c := range b.calls {
+		if c.turn == call.turn && !c.done {
+			running = append(running, c)
+		}
+	}
+	b.mu.Unlock()
+	if call.done || block != id {
 		return nil
 	}
-	return []string{b.commandLine(theme, width, pad, "cmd:"+id, command, "accent")}
+	// Nothing has finished yet: this first running card draws the run's open
+	// commands, without the pipe spacers that close a finished row.
+	out := make([]string, 0, len(running))
+	for _, c := range running {
+		out = append(out, b.commandLine(theme, width, pad, "cmd:"+c.id, c.command, "accent"))
+	}
+	return out
 }
 
 // resultLines stores the output and lets the turn's last finished card draw
@@ -405,12 +458,15 @@ func (b *bashRun) turnBlock(theme sdk.UITheme, width, pad int, id string, expand
 	var out []string
 	cut := false
 	for _, call := range b.turnCalls(id) {
-		if !call.done {
-			continue // a running card draws its own line
-		}
 		if expanded && len(out) >= bashBlockMaxLines {
 			cut = true
 			break
+		}
+		if !call.done {
+			// Running calls stay in the block so no card draws a row of its
+			// own, which would bring the host's blank row into the tree.
+			out = append(out, b.commandLine(theme, width, pad, "run:"+call.id, call.command, "accent"))
+			continue
 		}
 		out = append(out, b.commandLine(theme, width, pad, "blk:"+call.id, call.command, "dim"))
 		if expanded {

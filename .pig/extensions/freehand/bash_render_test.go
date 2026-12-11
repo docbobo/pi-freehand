@@ -52,8 +52,12 @@ func TestBashRunSummaryMovesToLastDone(t *testing.T) {
 	if !b.summaryCard("b") {
 		t.Fatal("summary did not move to the last finished call")
 	}
-	if strings.Join(invalidated, ",") != "a,b" {
-		t.Fatalf("invalidated %v, want the old and new summary cards", invalidated)
+	seen := map[string]bool{}
+	for _, id := range invalidated {
+		seen[id] = true
+	}
+	if !seen["a"] || !seen["b"] {
+		t.Fatalf("invalidated %v, want the old and new block cards", invalidated)
 	}
 	commands, failed, active := b.turnSummary("b")
 	if len(commands) != 2 || failed != 1 || active {
