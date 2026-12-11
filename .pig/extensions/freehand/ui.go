@@ -187,7 +187,7 @@ func (s *state) startUI(ctx sdk.Context) {
 		// here would measure the text from before the key.
 		u.scheduleDockRefresh()
 		switch {
-		case data == "\r" || data == "\n":
+		case sdktui.MatchesKey(data, sdktui.Key.Enter):
 			// A native selector (/thinking, /model, …) is drawn in the editor
 			// slot, under this overlay, and reports no ui_prompt events. Hide
 			// for it now; the next chunk reaching this listener means it closed.
