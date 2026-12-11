@@ -3,6 +3,7 @@ package freehand
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -67,7 +68,9 @@ func executeBash(ctx sdk.Context, params map[string]any) (any, error) {
 	}
 
 	timeout := time.Duration(timeoutSeconds * float64(time.Second))
-	output, code, killed, seconds := runBashCommand(ctx.Cwd(), command, timeout, ctx.Done())
+	live := beginLiveTail(ctx.ToolCallID())
+	defer endLiveTail(ctx.ToolCallID())
+	output, code, killed, seconds := runBashCommandTailing(ctx.Cwd(), command, timeout, ctx.Done(), live)
 	limit := defaultOutputLimit
 	if value, ok := numberValue(defaults["tool_output_max_chars"]); ok {
 		limit = int(value)
@@ -121,22 +124,61 @@ func middleTruncate(text string, limit int, fullPath string) string {
 type cappedBuffer struct {
 	bytes.Buffer
 	limit int
+	// tail receives every chunk once, even after the buffer is full, so the
+	// transcript can show a running command's recent output.
+	tail *liveTail
 }
 
 func (b *cappedBuffer) Write(data []byte) (int, error) {
-	original := len(data)
-	if remaining := b.limit - b.Len(); remaining <= 0 {
-		return original, nil
-	} else if len(data) > remaining {
+	b.appendData(data)
+	return len(data), nil
+}
+
+// ReadFrom keeps io.Copy from writing straight into the embedded buffer and
+// bypassing Write: os/exec copies a command's output through ReadFrom when the
+// writer has one, which would skip both the tail and the size limit.
+func (b *cappedBuffer) ReadFrom(r io.Reader) (int64, error) {
+	chunk := make([]byte, 32*1024)
+	var total int64
+	for {
+		n, err := r.Read(chunk)
+		if n > 0 {
+			total += int64(n)
+			b.appendData(chunk[:n])
+		}
+		if err == io.EOF {
+			return total, nil
+		}
+		if err != nil {
+			return total, err
+		}
+	}
+}
+
+// appendData feeds the tail every chunk, then keeps what the size limit allows.
+func (b *cappedBuffer) appendData(data []byte) {
+	if b.tail != nil {
+		_, _ = b.tail.Write(data)
+	}
+	remaining := b.limit - b.Buffer.Len()
+	if remaining <= 0 {
+		return
+	}
+	if len(data) > remaining {
 		data = data[:remaining]
 	}
 	_, _ = b.Buffer.Write(data)
-	return original, nil
 }
 
 func runBashCommand(cwd, command string, timeout time.Duration, cancel <-chan struct{}) (string, int, bool, float64) {
+	return runBashCommandTailing(cwd, command, timeout, cancel, nil)
+}
+
+// runBashCommandTailing is runBashCommand with a live tail other code can read
+// while the process runs. A nil tail disables it.
+func runBashCommandTailing(cwd, command string, timeout time.Duration, cancel <-chan struct{}, tail *liveTail) (string, int, bool, float64) {
 	started := time.Now()
-	output := &cappedBuffer{limit: maxCollectChars}
+	output := &cappedBuffer{limit: maxCollectChars, tail: tail}
 	cmd := exec.Command("bash", "-lc", command)
 	cmd.Dir = cwd
 	cmd.Env = os.Environ()

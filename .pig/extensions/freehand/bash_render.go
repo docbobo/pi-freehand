@@ -29,6 +29,9 @@ type bashCall struct {
 	// finished command's output in the expanded view from one card.
 	output     string
 	outputLang string
+	// tailSig is the signature of the live output last drawn for a running
+	// call, so the ticker redraws only when the command wrote something.
+	tailSig uint64
 }
 
 // bashRun folds a turn's bash cards. A card that is done and collapsed draws no
@@ -49,6 +52,9 @@ type bashRun struct {
 	// finished marks a turn whose run ended: only then does its block close
 	// with the summary elbow, so the block stays open while the model works.
 	finished map[int]bool
+	// tailStop drives the ticker that shows a running command's last lines;
+	// it is nil when no ticker is running.
+	tailStop chan struct{}
 }
 
 func newBashRun() *bashRun {
@@ -57,6 +63,8 @@ func newBashRun() *bashRun {
 
 func (b *bashRun) reset() {
 	b.mu.Lock()
+	stop := b.tailStop
+	b.tailStop = nil
 	b.turn = 0
 	b.calls = nil
 	b.byID = map[string]*bashCall{}
@@ -65,6 +73,9 @@ func (b *bashRun) reset() {
 	b.cache = map[string][]string{}
 	b.finished = map[int]bool{}
 	b.mu.Unlock()
+	if stop != nil {
+		close(stop)
+	}
 }
 
 // seedTranscript rebuilds the fold state from a FreeHand transcript, so a
@@ -158,6 +169,9 @@ func (b *bashRun) start(id, command string) {
 	if redraw != nil {
 		redraw()
 	}
+	// A running command writes its output while the UI waits, so a ticker
+	// redraws the block with the last lines until the call ends.
+	b.watchTail()
 }
 
 // blockCardLocked is the card that draws the turn's rows: its last finished
@@ -223,6 +237,7 @@ func (b *bashRun) end(id string, failed, aborted bool) {
 	for _, f := range redraw {
 		f()
 	}
+	b.stopTail()
 }
 
 func (b *bashRun) lastDoneLocked(turn int) string {
@@ -498,6 +513,7 @@ func (b *bashRun) callLines(theme sdk.UITheme, width, pad int, id, command strin
 	out := make([]string, 0, len(running))
 	for _, c := range running {
 		out = append(out, b.commandLine(theme, width, pad, "cmd:"+c.id, c.command, "accent"))
+		out = append(out, b.tailLines(theme, width, pad, c.id)...)
 	}
 	return out
 }
@@ -531,6 +547,7 @@ func (b *bashRun) turnBlock(theme sdk.UITheme, width, pad int, id string, expand
 			// Running calls stay in the block so no card draws a row of its
 			// own, which would bring the host's blank row into the tree.
 			out = append(out, b.commandLine(theme, width, pad, "run:"+call.id, call.command, "accent"))
+			out = append(out, b.tailLines(theme, width, pad, call.id)...)
 			continue
 		}
 		out = append(out, b.commandLine(theme, width, pad, "blk:"+call.id, call.command, "dim"))
@@ -625,6 +642,27 @@ func bashResultText(content []map[string]any) string {
 
 // outputLines draws one call's result. The language comes from the call when
 // the model named one, else from the command: a file it read, a diff, JSON.
+// tailLines draws the last rows a running command wrote, in the same shape as
+// a finished command's output so the block does not jump when it completes.
+func (b *bashRun) tailLines(theme sdk.UITheme, width, pad int, id string) []string {
+	tail := liveTailFor(id)
+	if tail == nil {
+		return nil
+	}
+	lines := tail.lastLines(3)
+	if len(lines) == 0 {
+		return nil
+	}
+	prefix := padding(pad) + theme.Fg("dim", bashPipe) + "    "
+	prefixW := sdktui.VisibleWidth(prefix)
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		line = strings.ReplaceAll(line, "\t", "   ")
+		out = append(out, prefix+theme.Fg("dim", sdktui.TruncateToWidth(line, max(1, width-prefixW), "", false)))
+	}
+	return out
+}
+
 func (b *bashRun) outputLines(theme sdk.UITheme, width, pad int, call *bashCall) []string {
 	body := call.output
 	if strings.TrimSpace(body) == "" {
