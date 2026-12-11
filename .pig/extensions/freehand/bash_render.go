@@ -27,12 +27,12 @@ type bashCall struct {
 // of the turn draws the summary instead. Ctrl+O expands every card back to its
 // command and output.
 type bashRun struct {
-	mu       sync.Mutex
-	turn     int
-	calls    []*bashCall
-	byID     map[string]*bashCall
-	invalid  map[string]func()
-	summary  map[int]string // turn -> id of the card that draws the summary
+	mu      sync.Mutex
+	turn    int
+	calls   []*bashCall
+	byID    map[string]*bashCall
+	invalid map[string]func()
+	summary map[int]string // turn -> id of the card that draws the summary
 	// cache holds highlighted lines, keyed by card, theme, language and a hash
 	// of the code. A card redraws on every invalidation; the host's highlighter
 	// is not meant to run on the same text twice.
@@ -377,36 +377,99 @@ func (b *bashRun) outputLines(theme sdk.UITheme, width, pad int, id, command, la
 	return out
 }
 
-// bashOutputLanguage guesses the language of a command's output from what the
-// command reads: a file's extension, a diff, or jq's JSON. Unknown output is
-// left unhighlighted rather than colored as a language it is not.
+// bashOutputLanguage guesses the language of a command's output. A producer
+// of structured output anywhere in the pipeline decides (jq, --json, -o
+// json/yaml, docker inspect); otherwise the first stage does: a diff, or the
+// file a reader read. A match listing (rg, grep) or unknown output stays plain.
 func bashOutputLanguage(command string) string {
-	seg := strings.TrimSpace(strings.SplitN(command, "\n", 2)[0])
-	seg = strings.TrimSpace(strings.SplitN(seg, "|", 2)[0])
-	words := strings.Fields(seg)
+	segments := strings.Split(strings.ReplaceAll(command, "\n", "|"), "|")
+	for _, segment := range segments {
+		if lang := structuredOutputLanguage(strings.Fields(segment)); lang != "" {
+			return lang
+		}
+	}
+	words := strings.Fields(strings.TrimSpace(segments[0]))
 	if len(words) == 0 {
 		return ""
 	}
-	first := words[0]
-	if first == "git" && len(words) > 1 {
+	switch words[0] {
+	case "git":
+		if len(words) < 2 {
+			return ""
+		}
 		switch words[1] {
-		case "diff", "show":
+		case "diff", "show", "format-patch":
 			return "diff"
+		case "log":
+			for _, word := range words[2:] {
+				if word == "-p" || word == "--patch" || word == "-u" {
+					return "diff"
+				}
+			}
 		}
 		return ""
+	case "cat", "head", "tail", "bat", "less", "more", "nl":
+		return firstPathLanguage(words[1:])
+	case "sed", "sort", "uniq", "shuf":
+		return anyPathLanguage(words[1:])
 	}
-	switch first {
+	return ""
+}
+
+// structuredOutputLanguage names whatever JSON or YAML the command produces.
+func structuredOutputLanguage(words []string) string {
+	if len(words) == 0 {
+		return ""
+	}
+	switch words[0] {
 	case "jq":
 		return "json"
-	case "cat", "head", "tail", "bat", "less", "more", "nl":
-		for _, word := range words[1:] {
-			if strings.HasPrefix(word, "-") || isDigits(word) {
-				continue
+	case "docker":
+		if len(words) > 1 && words[1] == "inspect" {
+			return "json"
+		}
+	}
+	for i, word := range words[1:] {
+		switch word {
+		case "--json", "-json":
+			return "json"
+		case "--yaml":
+			return "yaml"
+		case "-o", "--output":
+			if i+2 < len(words) {
+				switch words[i+2] {
+				case "json":
+					return "json"
+				case "yaml", "yml":
+					return "yaml"
+				}
 			}
-			if lang, ok := sdk.GetLanguageFromPath(word); ok {
-				return lang
-			}
+		}
+	}
+	return ""
+}
+
+func firstPathLanguage(words []string) string {
+	for _, word := range words {
+		if strings.HasPrefix(word, "-") || isDigits(word) {
+			continue
+		}
+		lang, ok := sdk.GetLanguageFromPath(word)
+		if !ok {
 			return ""
+		}
+		return lang
+	}
+	return ""
+}
+
+func anyPathLanguage(words []string) string {
+	for _, word := range words {
+		if strings.HasPrefix(word, "-") || isDigits(word) {
+			continue
+		}
+		if lang, ok := sdk.GetLanguageFromPath(word); ok {
+			return lang
 		}
 	}
 	return ""
@@ -427,7 +490,7 @@ func isDigits(s string) bool {
 // The lines hang off a tree mark, as in FreeHand's thread: commands under a
 // dim "│", the turn's summary closing it with "╰─ ✓".
 const (
-	bashPipe = "\u2502"
+	bashPipe  = "\u2502"
 	bashElbow = "\u2570\u2500"
 )
 

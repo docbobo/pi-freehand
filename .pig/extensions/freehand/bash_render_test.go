@@ -89,16 +89,27 @@ func TestBashRenderCollapsesFinishedCalls(t *testing.T) {
 
 func TestBashOutputLanguage(t *testing.T) {
 	cases := map[string]string{
-		"cat main.go":            "go",
-		"head -n 5 data.json":    "json",
-		"tail -20 notes.md":      "markdown",
-		"bat --plain x.rs":       "rust",
-		"git diff":               "diff",
-		"git show HEAD -- a.py":  "diff",
-		"jq . package.json":      "json",
-		"ls -la":                 "",
-		"rg foo | head":          "",
-		"cat file.unknownext":    "",
+		"cat main.go":              "go",
+		"head -n 5 data.json":      "json",
+		"tail -20 notes.md":        "markdown",
+		"bat --plain x.rs":         "rust",
+		"git diff":                 "diff",
+		"git show HEAD -- a.py":    "diff",
+		"jq . package.json":        "json",
+		"ls -la":                   "",
+		"rg foo | head":            "",
+		"rg foo | jq .":            "json",
+		"cat file.unknownext":      "",
+		"go test -json ./...":      "json",
+		"kubectl get pods -o yaml": "yaml",
+		"kubectl get pods -o wide": "",
+		"docker inspect web":       "json",
+		"git log -p":               "diff",
+		"git log --oneline":        "",
+		"git format-patch HEAD~1":  "diff",
+		"sed -n '1,20p' main.go":   "go",
+		"sort main.go":             "go",
+		"rg foo":                   "",
 	}
 	for command, want := range cases {
 		if got := bashOutputLanguage(command); got != want {
