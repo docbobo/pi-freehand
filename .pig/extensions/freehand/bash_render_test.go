@@ -96,6 +96,23 @@ func TestBashRenderCollapsesFinishedCalls(t *testing.T) {
 	}
 }
 
+func TestCurrentTurnAborted(t *testing.T) {
+	b := newBashRun()
+	b.newTurn()
+	b.start("a", "sleep 60")
+	if b.currentTurnAborted() {
+		t.Fatal("a running call counted as aborted")
+	}
+	b.end("a", true, true)
+	if !b.currentTurnAborted() {
+		t.Fatal("the aborted call was not seen")
+	}
+	b.newTurn()
+	if b.currentTurnAborted() {
+		t.Fatal("a new turn inherited the abort")
+	}
+}
+
 func TestBashAbortClosesAsInterrupted(t *testing.T) {
 	if !abortedResult("Operation aborted") || !abortedResult("Aborted after 2 retry attempts") || abortedResult("out\n[exit 1, 0.0s]") {
 		t.Fatal("abortedResult did not recognise the abort notices")

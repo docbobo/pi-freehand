@@ -285,6 +285,19 @@ func resultContentText(content any) string {
 	return strings.Join(parts, "\n")
 }
 
+// currentTurnAborted reports whether the running turn has an aborted call,
+// which closes the turn's block with the Interrupted line.
+func (b *bashRun) currentTurnAborted() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, c := range b.calls {
+		if c.turn == b.turn && c.aborted {
+			return true
+		}
+	}
+	return false
+}
+
 // turnAborted reports whether any call in the card's turn was aborted.
 func (b *bashRun) turnAborted(id string) bool {
 	b.mu.Lock()

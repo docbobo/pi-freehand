@@ -47,6 +47,8 @@ func Extension() *sdk.Extension {
 	s := &state{bash: newBashRun(), work: newWorkingLine()}
 	e.RegisterTool(bashToolDefinition())
 	s.bash.install(e)
+	e.MessageRenderer(meterType, renderMeterMessage)
+	e.MessageRenderer(noteType, renderNoteMessage)
 	e.MarkdownTransformer(s.promptArrow, sdk.MarkdownTransformerOptions{MessageTypes: []string{"user"}})
 
 	e.OnSessionStart(func(ctx sdk.Context, _ map[string]any) (any, error) {
@@ -78,7 +80,11 @@ func Extension() *sdk.Extension {
 		// still reaches the session and the next request; only the empty
 		// message's terminal-error label is dropped.
 		message, _ := data["message"].(map[string]any)
-		dropEmptyAbort(message)
+		// Only the turn whose bash block already says "Interrupted" can lose
+		// PiG's notice; an abort with no block would leave nothing on screen.
+		if message != nil && s.bash.currentTurnAborted() {
+			dropEmptyAbort(message)
+		}
 		return nil, nil
 	})
 
