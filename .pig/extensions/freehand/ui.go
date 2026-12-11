@@ -575,15 +575,15 @@ func rawMessageText(content any) string {
 // ---------- input ----------
 
 func (u *uiState) handleInput(data string) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
 	// Bracketed paste: insert its body as one edit.
 	if strings.HasPrefix(data, "\x1b[200~") && strings.HasSuffix(data, "\x1b[201~") {
 		text := strings.TrimSuffix(strings.TrimPrefix(data, "\x1b[200~"), "\x1b[201~")
 		u.insert(strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", " "), "\n", " "))
-		u.touch()
+		u.touchLocked()
 		return false
 	}
-	u.mu.Lock()
-	defer u.mu.Unlock()
 	// A terminal may deliver typed text and the Enter that ends it as one
 	// chunk. Insert the text and submit, rather than dropping the chunk as an
 	// unknown key.
@@ -912,20 +912,31 @@ func truncateLine(line string, width int) string {
 
 func (u *uiState) inputLine(width int) string {
 	prefix := uiInputMark
-	avail := max(1, width-sdktui.VisibleWidth(prefix)-1)
-	text := string(u.input)
-	cursor := u.cursor
-	// Horizontal scroll so the cursor stays visible.
-	start := 0
-	for sdktui.VisibleWidth(string([]rune(text)[start:])) > avail-1 && start < len([]rune(text)) {
-		start++
+	// Cells left for the text once the mark is drawn; the cursor takes one.
+	avail := max(1, width-sdktui.VisibleWidth(prefix))
+	beforeAvail := max(0, avail-1)
+	r := []rune(string(u.input))
+	cursor := min(u.cursor, len(r))
+	// Horizontal scroll: with the cursor at the end show the tail, otherwise
+	// keep context on both sides so a long prompt does not lose its beginning
+	// the moment the cursor moves.
+	budget := beforeAvail
+	if cursor < len(r) {
+		budget = beforeAvail / 2
+		after := sdktui.VisibleWidth(string(r[cursor+1:]))
+		if room := beforeAvail - budget - after; room > 0 {
+			budget = min(beforeAvail, budget+room)
+		}
 	}
-	r := []rune(text)
-	if cursor < start {
-		start = cursor
-	}
-	for sdktui.VisibleWidth(string(r[start:cursor])) > avail-1 && start < cursor {
-		start++
+	start := cursor
+	used := 0
+	for start > 0 {
+		w := sdktui.VisibleWidth(string(r[start-1]))
+		if used+w > budget {
+			break
+		}
+		used += w
+		start--
 	}
 	before := string(r[start:cursor])
 	at := " "

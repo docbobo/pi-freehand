@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	sdktui "github.com/MichaelKinsy/PiG/extensions/sdk/tui"
 )
 
 func TestCommandKind(t *testing.T) {
@@ -152,6 +154,34 @@ func TestInputEditing(t *testing.T) {
 	u.handleInput("\x1b[3~") // delete
 	if got := string(u.input); got != "ac" {
 		t.Fatalf("after delete = %q, want ac", got)
+	}
+}
+
+func TestLongInputKeepsContext(t *testing.T) {
+	u := newUIState()
+	u.input = []rune(strings.Repeat("0123456789", 10))
+	before := func(line string) int {
+		at := strings.Index(line, "\x1b[7m")
+		if at < 0 {
+			t.Fatalf("no cursor in %q", line)
+		}
+		return len([]rune(strings.TrimPrefix(line[:at], uiInputMark)))
+	}
+	u.cursor = 50
+	mid := u.inputLine(60)
+	if got := sdktui.VisibleWidth(mid); got != 60 {
+		t.Fatalf("mid-cursor line uses %d cells, want 60: %q", got, mid)
+	}
+	if got := before(mid); got < 20 {
+		t.Fatalf("mid-cursor line shows only %d chars before it: %q", got, mid)
+	}
+	u.cursor = len(u.input)
+	end := u.inputLine(60)
+	if got := sdktui.VisibleWidth(end); got != 60 {
+		t.Fatalf("end-cursor line uses %d cells, want 60: %q", got, end)
+	}
+	if got := before(end); got != 56 {
+		t.Fatalf("end-cursor line shows %d chars before it, want 56", got)
 	}
 }
 
