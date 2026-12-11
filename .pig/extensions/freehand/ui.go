@@ -144,6 +144,15 @@ type uiState struct {
 	frameScroll int
 }
 
+func debugUI(format string, args ...any) {
+	f, err := os.OpenFile("/tmp/freehand-debug.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	fmt.Fprintf(f, format+"\n", args...)
+	f.Close()
+}
+
 func newUIState() *uiState {
 	// Until the host reports an editor, assume its one-row form: top border,
 	// the input row, bottom border and footer.
@@ -181,6 +190,7 @@ func (s *state) startUI(ctx sdk.Context) {
 	// The overlay does not capture the keyboard, so PiG's editor keeps typing,
 	// Enter, history and paste. Only the scroll keys are taken here.
 	if unsub, err := ctx.OnTerminalInput(func(data string) sdk.TerminalInputResult {
+		debugUI("input %q", data)
 		// Raw listeners receive Kitty key releases too. Acting on one runs
 		// the shortcut twice: ctrl+o flips back to its old state, a page key
 		// jumps twice, and Enter or Escape hides and immediately restores
@@ -436,14 +446,7 @@ func (c *overlayComponent) Render(width int) []string {
 		return nil
 	}
 	u := c.u
-	// The host reports height changes to the SDK without notifying extensions,
-	// and only width changes have a handler. Read the height on each render so
-	// a height-only resize rebuilds the frame at the new size.
-	if u.liveHeight != nil {
-		if h := heightOf(u.liveHeight); h > 0 {
-			u.setLiveHeight(h)
-		}
-	}
+	u.refreshLiveHeight()
 	u.mu.Lock()
 	if u.frameGen == u.gen && u.frameW == width && u.frameH == u.height && u.frameScroll == u.scroll {
 		out := append([]string(nil), u.frame...)
@@ -468,6 +471,18 @@ func (c *overlayComponent) Render(width int) []string {
 	}
 	u.mu.Unlock()
 	return out
+}
+
+// refreshLiveHeight takes the host height on each render. The SDK records
+// height changes without notifying extensions, and only width changes have a
+// handler, so a height-only resize would otherwise draw the old size.
+func (u *uiState) refreshLiveHeight() {
+	if u.liveHeight == nil {
+		return
+	}
+	if h := heightOf(u.liveHeight); h > 0 {
+		u.setLiveHeight(h)
+	}
 }
 
 // heightOf reads the host height without letting a stale context, such as one
@@ -498,16 +513,25 @@ func (u *uiState) watchSize() {
 	ticker := time.NewTicker(uiSizePoll)
 	defer ticker.Stop()
 	for range ticker.C {
-		u.mu.Lock()
-		quit, read := u.quit, u.liveHeight
-		u.mu.Unlock()
-		if quit || read == nil {
+		if !u.sizeStep() {
 			return
 		}
-		if h := heightOf(read); h > 0 && u.setLiveHeight(h) {
-			u.touch()
-		}
 	}
+}
+
+// sizeStep polls the host height once. It reports whether the watcher should
+// keep running: a quit, or a UI that never installed a height reader, ends it.
+func (u *uiState) sizeStep() bool {
+	u.mu.Lock()
+	quit, read := u.quit, u.liveHeight
+	u.mu.Unlock()
+	if quit || read == nil {
+		return false
+	}
+	if h := heightOf(read); h > 0 && u.setLiveHeight(h) {
+		u.touch()
+	}
+	return true
 }
 
 func (c *overlayComponent) HandleInput(data string) (sdk.RemoteComponentResult, error) {
@@ -587,6 +611,7 @@ func (c *overlayComponent) Dispose() {
 // the /thinking selector, owns the screen. Non-capturing keeps the keyboard,
 // but a full-screen overlay would still paint over the dialog.
 func (u *uiState) setHidden(hidden bool) {
+	debugUI("setHidden %v", hidden)
 	u.mu.Lock()
 	u.hidden = hidden
 	handle := u.handle
@@ -625,6 +650,7 @@ func (u *uiState) resumeNavigated() {
 // resume clears a pending selector and shows the overlay now, for a host
 // action that closed the selector without sending the listener a key.
 func (u *uiState) resume() {
+	debugUI("resume")
 	u.mu.Lock()
 	pending := u.dialogPending
 	hidden := u.hidden
@@ -3096,6 +3122,7 @@ func registerUIEvents(e *sdk.Extension, s *state) {
 		return nil, nil
 	})
 	e.OnEvent(sdk.EventUIPromptStart, func(_ sdk.Context, data map[string]any) (any, error) {
+		debugUI("ui_prompt_start kind=%v title=%v", data["kind"], data["title"])
 		// The full-screen overlay is itself a blocking custom prompt. Only a
 		// host dialog (select, confirm, input, editor) needs the screen.
 		if uiPromptIsDialog(data) {
@@ -3106,6 +3133,7 @@ func registerUIEvents(e *sdk.Extension, s *state) {
 		return nil, nil
 	})
 	e.OnEvent(sdk.EventUIPromptEnd, func(ctx sdk.Context, data map[string]any) (any, error) {
+		debugUI("ui_prompt_end kind=%v title=%v", data["kind"], data["title"])
 		if uiPromptIsDialog(data) {
 			if u := s.ui; u != nil {
 				u.setHidden(false)
@@ -3123,6 +3151,7 @@ func registerUIEvents(e *sdk.Extension, s *state) {
 		return nil, nil
 	})
 	e.OnEvent(sdk.EventModelSelect, func(ctx sdk.Context, _ map[string]any) (any, error) {
+		debugUI("model_select")
 		if u := ready(ctx); u != nil {
 			// The selector closes by consuming its key, so no later chunk
 			// reaches the input listener to bring the overlay back.

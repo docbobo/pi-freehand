@@ -941,3 +941,128 @@ func TestSetLiveHeightInvalidatesFrame(t *testing.T) {
 		t.Fatalf("after resize height=%d gen=%d, want 12 and 8", u.height, u.gen)
 	}
 }
+
+// stepSize runs one watcher poll whose height reader reports h, or panics when
+// the context is stale.
+func stepSize(u *uiState, h int) bool {
+	u.liveHeight = func() int { return h }
+	return u.sizeStep()
+}
+
+func TestSizeStepFollowsHeightChange(t *testing.T) {
+	u := newUIState()
+	u.height = 20
+	touched := 0
+	u.invalidate = func() { touched++ }
+	if !stepSize(u, 20) {
+		t.Fatal("watcher stopped while the UI was open")
+	}
+	if touched != 0 || u.height != 20 {
+		t.Fatalf("same height: touched=%d height=%d, want 0 and 20", touched, u.height)
+	}
+	if !stepSize(u, 12) {
+		t.Fatal("watcher stopped after a resize")
+	}
+	if u.height != 12 || touched != 1 {
+		t.Fatalf("after resize height=%d touched=%d, want 12 and 1", u.height, touched)
+	}
+}
+
+func TestSizeStepIgnoresUnknownHeight(t *testing.T) {
+	u := newUIState()
+	u.height = 20
+	touched := 0
+	u.invalidate = func() { touched++ }
+	if !stepSize(u, 0) {
+		t.Fatal("watcher stopped on an unknown height")
+	}
+	if u.height != 20 || touched != 0 {
+		t.Fatalf("unknown height: height=%d touched=%d, want 20 and 0", u.height, touched)
+	}
+	if !stepSize(u, -3) {
+		t.Fatal("watcher stopped on a negative height")
+	}
+	if u.height != 20 {
+		t.Fatalf("negative height stored: %d", u.height)
+	}
+	// One row is a legal terminal; only zero and below mean "not reported".
+	if !stepSize(u, 1) {
+		t.Fatal("watcher stopped on a one-row terminal")
+	}
+	if u.height != 1 || touched != 1 {
+		t.Fatalf("one-row height: height=%d touched=%d, want 1 and 1", u.height, touched)
+	}
+}
+
+func TestSizeStepStopsWhenClosed(t *testing.T) {
+	u := newUIState()
+	u.quit = true
+	if stepSize(u, 20) {
+		t.Fatal("watcher kept polling after quit")
+	}
+	u = newUIState()
+	if u.sizeStep() {
+		t.Fatal("watcher kept polling with no height reader")
+	}
+}
+
+// The watcher runs off the render path, so nothing else would notice it
+// looping forever. One poll after quit must end it.
+func TestWatchSizeStopsOnQuit(t *testing.T) {
+	u := newUIState()
+	u.quit = true
+	done := make(chan struct{})
+	go func() {
+		u.watchSize()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("watchSize kept polling after quit")
+	}
+}
+
+// A host that has not reported a height leaves the overlay at its last size,
+// and a one-row terminal is still a real size.
+func TestRenderIgnoresUnreportedHeight(t *testing.T) {
+	u := newUIState()
+	u.mount = 1
+	u.width, u.height = 80, 20
+	u.turns = []uiTurn{{
+		HasUser:  true,
+		Messages: []uiMessage{{Role: "assistant", Blocks: []uiBlock{{Kind: "text", Text: strings.Repeat("line\n", 100)}}}},
+	}}
+	c := &overlayComponent{u: u, mount: 1}
+	u.liveHeight = func() int { return 0 }
+	if got := len(c.Render(80)); got != 20-u.dockRows {
+		t.Fatalf("unreported height rendered %d rows, want %d", got, 20-u.dockRows)
+	}
+	u.liveHeight = func() int { return 1 }
+	if got := len(c.Render(80)); got != 1 {
+		t.Fatalf("one-row terminal rendered %d rows, want 1", got)
+	}
+}
+
+// The frame cache keys on the generation, so a transcript that changed under
+// the same size must draw the new content.
+func TestRenderRebuildsWhenTranscriptChanges(t *testing.T) {
+	u := newUIState()
+	u.mount = 1
+	u.width, u.height = 80, 20
+	u.turns = []uiTurn{{
+		HasUser:  true,
+		Messages: []uiMessage{{Role: "assistant", Blocks: []uiBlock{{Kind: "text", Text: "first answer"}}}},
+	}}
+	c := &overlayComponent{u: u, mount: 1}
+	first := c.Render(80)
+	u.turns[0].Messages[0].Blocks[0].Text = "second answer"
+	u.touch()
+	second := c.Render(80)
+	if slices.Equal(first, second) {
+		t.Fatal("a changed transcript drew the cached frame")
+	}
+	if joined := strings.Join(second, "\n"); !strings.Contains(joined, "second answer") {
+		t.Fatalf("new text missing from the frame:\n%s", joined)
+	}
+}
