@@ -1,6 +1,10 @@
 package freehand
 
 import (
+	"encoding/json"
+	"errors"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -53,10 +57,11 @@ func TestFormatTook(t *testing.T) {
 	cases := map[time.Duration]string{
 		0:                      "0s",
 		400 * time.Millisecond: "0s",
-		600 * time.Millisecond: "1s",
+		600 * time.Millisecond: "0s",
 		58 * time.Second:       "58s",
-		60 * time.Second:       "1m",
-		63 * time.Second:       "1m 3s",
+		60 * time.Second:       "1m 00s",
+		63 * time.Second:       "1m 03s",
+		3600 * time.Second:     "1h 00m",
 	}
 	for took, want := range cases {
 		if got := formatTook(took); got != want {
@@ -93,8 +98,8 @@ func TestConversationRendering(t *testing.T) {
 	}}
 	u.tools["call-1"] = uiToolState{Done: true}
 
-	lines := u.conversationLines(80)
-	joined := strings.Join(lines, "\n")
+	lines := stripANSI(strings.Join(u.conversationLines(80), "\n"))
+	joined := lines
 	for _, want := range []string{
 		" › Run echo hi with bash, then say done.",
 		" ├─ I'll run the command.",
@@ -133,31 +138,40 @@ func TestConversationRendersActiveRun(t *testing.T) {
 	}
 }
 
-func TestBusyLineWhileWaiting(t *testing.T) {
+func TestActivityLineWhileWaiting(t *testing.T) {
 	u := newUIState()
 	u.running = true
+	u.phase = "thinking"
 	u.runStart = time.Now()
 	u.turns = []uiTurn{{HasUser: true, Prompt: "list the files"}}
 
-	joined := strings.Join(u.conversationLines(80), "\n")
-	if !strings.Contains(joined, "Working…") {
-		t.Fatalf("waiting request shows no busy line:\n%s", joined)
+	joined := stripANSI(strings.Join(u.conversationLines(80), "\n"))
+	if !strings.Contains(joined, "● Thinking…") || !strings.Contains(joined, "esc to interrupt") {
+		t.Fatalf("waiting request shows no FreeHand activity line:\n%s", joined)
 	}
 
-	// The first token replaces the busy line: streaming text is its own sign of
-	// life, and two of them would say the same thing twice.
+	// The line stays while text streams: in FreeHand it lives in the input
+	// area, so it reports what the model is doing and for how long.
+	u.phase = "writing"
 	u.streaming = &uiMessage{Role: "assistant", Blocks: []uiBlock{{Kind: "text", Text: "Looking"}}}
-	joined = strings.Join(u.conversationLines(80), "\n")
-	if strings.Contains(joined, "Working…") {
-		t.Fatalf("busy line survived the first token:\n%s", joined)
+	joined = stripANSI(strings.Join(u.conversationLines(80), "\n"))
+	if !strings.Contains(joined, "● Writing…") {
+		t.Fatalf("activity line does not say the model is writing:\n%s", joined)
 	}
 
-	// A running tool already explains the wait.
+	// A running tool names it in the activity line and shows the command.
 	u.streaming = nil
-	u.tools["call-9"] = uiToolState{}
-	joined = strings.Join(u.conversationLines(80), "\n")
-	if strings.Contains(joined, "Working…") {
-		t.Fatalf("busy line competes with a running tool:\n%s", joined)
+	u.phase = "tool"
+	u.activeTool = "call-9"
+	u.tools["call-9"] = uiToolState{Name: "bash", Command: "go test ./...", Started: time.Now()}
+	joined = stripANSI(strings.Join(u.conversationLines(80), "\n"))
+	if !strings.Contains(joined, "● Running…") || !strings.Contains(joined, "$ go test ./...") {
+		t.Fatalf("activity line does not show the running command:\n%s", joined)
+	}
+	connector, activity, command := strings.Index(joined, "\n ┆\n"),
+		strings.Index(joined, "● Running…"), strings.Index(joined, "$ go test ./...")
+	if !(connector < activity && activity < command) {
+		t.Fatalf("running command is not under the activity line:\n%s", joined)
 	}
 }
 
@@ -258,7 +272,7 @@ func TestScrollingReachesEarlierLines(t *testing.T) {
 	if !strings.Contains(bottom, "turn 29") || strings.Contains(bottom, "turn 20") {
 		t.Fatalf("bottom viewport did not show the latest turn:\n%s", bottom)
 	}
-	u.scrollUp(20)
+	u.scrollUp(21)
 	older := strings.Join(u.render(80, 10), "\n")
 	if strings.Contains(older, "turn 29") || !strings.Contains(older, "turn 23") {
 		t.Fatalf("scrolled viewport did not show an earlier turn:\n%s", older)
@@ -314,5 +328,339 @@ func TestQuitCommand(t *testing.T) {
 	}
 	if len(u.turns) != 0 {
 		t.Fatal("/quit was recorded as a user turn")
+	}
+}
+
+func TestOverlayBodyLeavesHostDockRows(t *testing.T) {
+	u := newUIState()
+	u.height = 20
+	// Default dock: the editor's top border, one content row, its bottom
+	// border and the footer.
+	if got := len(u.renderBody(80, 20)); got != 16 {
+		t.Fatalf("overlay body rows = %d, want 16: the host dock owns the last 4", got)
+	}
+	u.dockRows = 6 // a three-line prompt: two more content rows
+	if got := len(u.renderBody(80, 20)); got != 14 {
+		t.Fatalf("overlay body rows = %d, want 14", got)
+	}
+}
+
+func TestEditorRowsFollowsWrappingAndTheVisibleWindow(t *testing.T) {
+	if got := editorRows("", 60, 5); got != 1 {
+		t.Fatalf("empty editor rows = %d, want 1", got)
+	}
+	if got := editorRows("a\nb\nc", 60, 5); got != 3 {
+		t.Fatalf("three lines = %d, want 3", got)
+	}
+	if got := editorRows(strings.Repeat("x", 120), 60, 5); got != 2 {
+		t.Fatalf("120 cells at width 60 = %d rows, want 2", got)
+	}
+	if got := editorRows(strings.Repeat("x", 60*20), 60, 9); got != 9 {
+		t.Fatalf("long prompt = %d rows, want the 9-row window", got)
+	}
+}
+
+func TestMarkdownRendering(t *testing.T) {
+	u := newUIState()
+	text := "## Plan\n\nUse `go test` and **bold** and [docs](https://example.com).\n\n```go\nfmt.Println(\"hi\")\n```\n\n- one\n- two"
+	lines := stripANSI(strings.Join(u.markdown(uiBranch, uiPipe, text, 80), "\n"))
+	for _, want := range []string{"├─ Plan", "Use go test and bold and docs (https://example.com).", "fmt.Println(\"hi\")", "- one", "- two"} {
+		if !strings.Contains(lines, want) {
+			t.Errorf("markdown missing %q:\n%s", want, lines)
+		}
+	}
+	for _, unwanted := range []string{"##", "```", "`go test`", "**bold**"} {
+		if strings.Contains(lines, unwanted) {
+			t.Errorf("markdown shows %q:\n%s", unwanted, lines)
+		}
+	}
+}
+
+func TestLongUserPromptKeepsItsEnds(t *testing.T) {
+	u := newUIState()
+	var rows []string
+	for i := 0; i < 20; i++ {
+		rows = append(rows, "line "+itoa(i))
+	}
+	lines := stripANSI(strings.Join(u.userLines(strings.Join(rows, "\n"), 80), "\n"))
+	if !strings.Contains(lines, "line 0") || !strings.Contains(lines, "line 5") {
+		t.Fatalf("long prompt lost its start:\n%s", lines)
+	}
+	if !strings.Contains(lines, "line 17") || !strings.Contains(lines, "line 19") {
+		t.Fatalf("long prompt lost its end:\n%s", lines)
+	}
+	if strings.Contains(lines, "line 6") || !strings.Contains(lines, "… 11 more lines") {
+		t.Fatalf("long prompt was not cut in the middle:\n%s", lines)
+	}
+}
+
+func TestFailedCommandShowsItsTail(t *testing.T) {
+	u := newUIState()
+	u.turns = []uiTurn{{
+		HasUser: true,
+		Prompt:  "run the tests",
+		Messages: []uiMessage{
+			{Role: "assistant", Blocks: []uiBlock{{Kind: "toolCall", ID: "t", Name: "bash", Args: map[string]any{"command": "go test ./..."}}}},
+			{Role: "assistant", Blocks: []uiBlock{{Kind: "text", Text: "It failed."}}},
+		},
+		Done: true, Took: time.Second,
+	}}
+	u.tools["t"] = uiToolState{Name: "bash", Command: "go test ./...", Done: true, Error: true,
+		Result: "ok one\nFAIL package\n[exit 1, 2.3s]"}
+	lines := stripANSI(strings.Join(u.conversationLines(100), "\n"))
+	for _, want := range []string{"Ran 1 shell command · 1 failed", "$ go test ./... · exit 1 · 2.3s", "FAIL package", "Worked for 1s"} {
+		if !strings.Contains(lines, want) {
+			t.Errorf("failed run missing %q:\n%s", want, lines)
+		}
+	}
+}
+
+func TestCleanTextDropsTerminalControls(t *testing.T) {
+	got := cleanText("a\x1b[31mred\x1b[0m\x1b]0;title\x07 b\x00")
+	if got != "ared b" {
+		t.Fatalf("cleanText = %q", got)
+	}
+}
+
+// TestThemeTokensExistInTheme guards the overlay against a theme lookup that
+// panics: Theme.Fg and Theme.Bg reject a token the theme has no color for, and
+// a panic inside Render closes the whole UI. A misspelled token (the activity
+// line once asked for "shell") would only show up when a real palette is
+// loaded, which a unit test otherwise lacks.
+func TestThemeTokensExistInTheme(t *testing.T) {
+	data, err := os.ReadFile("../../themes/freehand.json")
+	if err != nil {
+		t.Fatalf("reading the rig theme: %v", err)
+	}
+	var theme struct {
+		Colors map[string]string `json:"colors"`
+	}
+	if err := json.Unmarshal(data, &theme); err != nil {
+		t.Fatalf("parsing the rig theme: %v", err)
+	}
+	if len(theme.Colors) == 0 {
+		t.Fatal("the rig theme has no colors")
+	}
+	token := regexp.MustCompile(`\.(?:Fg|Bg)\("([^"]+)"`)
+	for _, name := range []string{"ui.go", "footer.go"} {
+		source, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("reading %s: %v", name, err)
+		}
+		for _, match := range token.FindAllStringSubmatch(string(source), -1) {
+			if _, ok := theme.Colors[match[1]]; !ok {
+				t.Errorf("%s uses theme token %q, which the theme does not define", name, match[1])
+			}
+		}
+	}
+}
+
+func TestActivityLineHangsOffAConnector(t *testing.T) {
+	u := newUIState()
+	u.running = true
+	u.phase = "thinking"
+	u.runStart = time.Now()
+	u.turns = []uiTurn{{HasUser: true, Prompt: "review this repo", Done: false}}
+
+	lines := stripANSI(strings.Join(u.conversationLines(80), "\n"))
+	if !strings.Contains(lines, "\n ┆\n ● Thinking…") {
+		t.Fatalf("activity line is not connected to the thread by ┆:\n%s", lines)
+	}
+}
+
+func TestToolOnlyTurnKeepsPipeBeforeReceipt(t *testing.T) {
+	u := newUIState()
+	u.turns = []uiTurn{{
+		HasUser: true,
+		Prompt:  "run the tests",
+		Messages: []uiMessage{
+			{Role: "assistant", Blocks: []uiBlock{{Kind: "toolCall", ID: "t", Name: "bash", Args: map[string]any{"command": "go test ./..."}}}},
+		},
+		Done: true,
+	}}
+	u.tools["t"] = uiToolState{Name: "bash", Command: "go test ./...", Done: true}
+
+	lines := stripANSI(strings.Join(u.conversationLines(80), "\n"))
+	if !strings.Contains(lines, " ├─ Ran 1 shell command\n │\n ╰─ ✓ Done") {
+		t.Fatalf("tool-only turn closes without a pipe row:\n%s", lines)
+	}
+}
+
+func TestInjectedSystemReminderRendersAsANote(t *testing.T) {
+	u := newUIState()
+	prompt := "<system-reminder>\nYou have a deferred reminder that was queued until a safe boundary:\n\n- [mail] You have mail from mayor\n\nHandle them after this turn.\n</system-reminder>"
+	u.turns = []uiTurn{{HasUser: true, Prompt: prompt}}
+
+	lines := stripANSI(strings.Join(u.conversationLines(80), "\n"))
+	for _, want := range []string{"◇ system reminder", "You have a deferred reminder", "- [mail] You have mail from mayor", "Handle them after this turn."} {
+		if !strings.Contains(lines, want) {
+			t.Errorf("reminder missing %q:\n%s", want, lines)
+		}
+	}
+	for _, unwanted := range []string{" › <system-reminder>", "<system-reminder>", "</system-reminder>"} {
+		if strings.Contains(lines, unwanted) {
+			t.Errorf("reminder shows %q as a prompt:\n%s", unwanted, lines)
+		}
+	}
+}
+
+func TestSystemReminderDetectionNeedsAWholeMessage(t *testing.T) {
+	if _, ok := systemReminderText("look at <system-reminder>x</system-reminder>"); ok {
+		t.Fatal("an inline tag was mistaken for an injected reminder")
+	}
+	inner, ok := systemReminderText("\n<system-reminder>\nmail\n</system-reminder>\n")
+	if !ok || inner != "mail" {
+		t.Fatalf("whole-message reminder parsed as %q, %v", inner, ok)
+	}
+}
+
+func TestExpandToggleFlashesItsState(t *testing.T) {
+	u := newUIState()
+	u.flash = "Showing every command and its output · ctrl+o to fold"
+	u.flashUntil = time.Now().Add(time.Second)
+	joined := stripANSI(strings.Join(u.flashLines(80), "\n"))
+	if !strings.Contains(joined, "Showing every command") {
+		t.Fatalf("flash is not drawn:\n%s", joined)
+	}
+	u.flashUntil = time.Now().Add(-time.Second)
+	if lines := u.flashLines(80); len(lines) != 0 {
+		t.Fatalf("expired flash is still drawn: %v", lines)
+	}
+}
+
+func TestTextAfterARunSummaryGetsAPipeRow(t *testing.T) {
+	u := newUIState()
+	u.turns = []uiTurn{{
+		HasUser: true,
+		Prompt:  "check main",
+		Messages: []uiMessage{
+			{Role: "assistant", Blocks: []uiBlock{
+				{Kind: "toolCall", ID: "t", Name: "bash", Args: map[string]any{"command": "git log"}},
+			}},
+			{Role: "assistant", Blocks: []uiBlock{{Kind: "text", Text: "Nothing to adopt."}}},
+		},
+		Done: true,
+	}}
+	u.tools["t"] = uiToolState{Name: "bash", Command: "git log", Done: true}
+
+	lines := stripANSI(strings.Join(u.conversationLines(80), "\n"))
+	if !strings.Contains(lines, " ├─ Ran 1 shell command\n │\n ├─ Nothing to adopt.") {
+		t.Fatalf("summary and following prose are not separated by a pipe row:\n%s", lines)
+	}
+}
+
+func TestQueueFullErrorIsRetried(t *testing.T) {
+	if !retriableOverlayError(errors.New("ui_error: focused input queue is full")) {
+		t.Fatal("a full overlay queue was not retried")
+	}
+	if retriableOverlayError(errors.New("overlay is not mounted")) {
+		t.Fatal("an unrelated overlay error was retried")
+	}
+}
+
+func TestStreamUpdatesAreCoalesced(t *testing.T) {
+	u := newUIState()
+	m := uiMessage{Role: "assistant", Blocks: []uiBlock{{Kind: "text", Text: "hello"}}}
+	if !u.streamUpdate(m) {
+		t.Fatal("the first stream update did not render")
+	}
+	if u.streamUpdate(m) {
+		t.Fatal("a stream update inside the frame interval rendered again")
+	}
+	u.lastStream = time.Now().Add(-2 * uiStreamRender)
+	if !u.streamUpdate(m) {
+		t.Fatal("a later stream update was still coalesced")
+	}
+}
+
+func TestHarnessNoteRendersAsAContextEdit(t *testing.T) {
+	u := newUIState()
+	u.turns = []uiTurn{{HasUser: true, Prompt: "hello", Done: true, Took: time.Second}}
+	u.addNote("[harness] loaded your edited transcript (0 -> 590 lines).")
+
+	lines := stripANSI(strings.Join(u.conversationLines(100), "\n"))
+	if !strings.Contains(lines, "◆ The model edited its own context · 0 → 590 lines") {
+		t.Fatalf("harness note is not drawn as a context edit:\n%s", lines)
+	}
+	if strings.Contains(lines, "[harness]") {
+		t.Fatalf("raw harness note leaked into the thread:\n%s", lines)
+	}
+}
+
+func TestActivityKeepsTheCommandRow(t *testing.T) {
+	u := newUIState()
+	u.running = true
+	u.phase = "thinking"
+	u.runStart = time.Now()
+	thinking := u.activityLines(80)
+
+	u.activeTool = "t"
+	u.tools["t"] = uiToolState{Name: "bash", Command: "go test ./...", Started: time.Now()}
+	running := u.activityLines(80)
+
+	if len(thinking) != len(running) {
+		t.Fatalf("activity block changes height: thinking %d rows, running %d", len(thinking), len(running))
+	}
+	if thinking[len(thinking)-1] != "" {
+		t.Fatalf("thinking leaves no empty command row: %q", thinking[len(thinking)-1])
+	}
+	if !strings.Contains(stripANSI(running[len(running)-1]), "$ go test ./...") {
+		t.Fatalf("running command does not replace the empty row: %q", running[len(running)-1])
+	}
+}
+
+func TestNoteTurnStillShowsItsMessages(t *testing.T) {
+	u := newUIState()
+	u.turns = []uiTurn{{
+		Note:     "[harness] loaded your edited transcript (0 -> 756 lines).",
+		Messages: []uiMessage{{Role: "assistant", Blocks: []uiBlock{{Kind: "text", Text: "the actual last message"}}}},
+		Done:     true,
+		Took:     time.Second,
+	}}
+
+	lines := stripANSI(strings.Join(u.conversationLines(100), "\n"))
+	if !strings.Contains(lines, "◆ The model edited its own context · 0 → 756 lines") {
+		t.Fatalf("note missing:\n%s", lines)
+	}
+	if !strings.Contains(lines, "the actual last message") {
+		t.Fatalf("assistant message attached to the note turn was hidden:\n%s", lines)
+	}
+}
+
+func TestCompletionRowsAreReserved(t *testing.T) {
+	cases := map[string]int{
+		"":                0,
+		"hello @mai":      9,
+		"/":               6,
+		"/help":           6,
+		"/help topic":     0,
+		"mail me @ lunch": 0,
+	}
+	for text, want := range cases {
+		if got := completionRows(text); got != want {
+			t.Errorf("completionRows(%q) = %d, want %d", text, got, want)
+		}
+	}
+}
+
+func TestCommandDetailShowsItsTimeout(t *testing.T) {
+	u := newUIState()
+	call := uiBlock{Kind: "toolCall", ID: "t", Name: "bash", Args: map[string]any{"command": "sleep 60", "timeout_s": 30}}
+	u.tools["t"] = uiToolState{Name: "bash", Command: "sleep 60", Timeout: 30, HasTimeout: true, Done: true,
+		Result: "output\n[exit 0, 0.0s]"}
+	lines := stripANSI(strings.Join(u.commandDetail(call, false, 100), "\n"))
+	if !strings.Contains(lines, "· timeout 30s") {
+		t.Fatalf("command detail hides the model-set timeout:\n%s", lines)
+	}
+}
+
+func TestOtherHarnessNotesDoNotClaimAnEdit(t *testing.T) {
+	u := newUIState()
+	lines := stripANSI(strings.Join(u.noteLines("[harness] could not read the image shot.png; that line was left out.", 100), "\n"))
+	if !strings.Contains(lines, "◆ could not read the image") {
+		t.Fatalf("generic harness note is not drawn:\n%s", lines)
+	}
+	if strings.Contains(lines, "edited its own context") {
+		t.Fatalf("generic note is labelled as a context edit:\n%s", lines)
 	}
 }

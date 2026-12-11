@@ -216,6 +216,9 @@ func (s *state) note(text string) {
 		"timestamp":  time.Now().UnixMilli(),
 	})
 	s.ids = append(s.ids, s.newID())
+	if s.ui != nil {
+		s.ui.addNote(text)
+	}
 }
 
 func copyMap(source map[string]any) map[string]any {

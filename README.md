@@ -42,7 +42,7 @@ pig -ne --approve -e .pig/extensions/freehand -p "Your prompt"
 | `.pig/extensions/freehand/transcript.go` | the editable JSONL transcript, message construction, repair |
 | `.pig/extensions/freehand/bash_tool.go` | FreeHand's `bash`: 120 s default, detached-job hint, middle truncation |
 | `.pig/extensions/freehand/footer.go` | FreeHand's one-line footer: model and effort, busy hint, context bar, cost; the context figure matches the meter and carries `≈` after an edit estimate |
-| `.pig/extensions/freehand/ui.go` | the full-screen FreeHand UI: tree transcript, folded shell runs, turn receipts, the animated `Working…` line while a request has nothing on screen yet, input, scrolling and footer |
+| `.pig/extensions/freehand/ui.go` | the full-screen FreeHand UI: shaded messages, Markdown replies, folded shell runs with failure tails, turn receipts and the live activity line; it leaves PiG's editor and footer in place and takes PageUp/PageDown and Ctrl+O |
 | `.pig/extensions/freehand/ui_test.go` | tests for command classification, summaries, wrapping, scrolling and transcript loading |
 | `.pig/settings.json` | `defaultTools: ["bash"]`, compaction off, theme `freehand` |
 | `.pig/themes/freehand.json` | the rig theme: Tokyo Night's hues with brighter ink, a readable dim, and a wider gap between text and accent |
@@ -65,7 +65,7 @@ pig -ne --approve -e .pig/extensions/freehand -p "Your prompt"
 | compaction off | `compaction.enabled: false`; PiG keeps its last-resort summarize |
 | per-turn meter | a `[harness] turn N \| context … \| total in … (cached …) out … \| $… \| … min elapsed` line written into the transcript at `turn_end`; the context figure is the token count of the request that just ran, or — right after an edit is adopted — a size-scaled estimate of the edited transcript, as in upstream (`agent.py:409`, `1044`) |
 | one-line footer | `footer.go` installs PiG's `setFooter` renderer: model · effort on the left, then the context bar and cost on the right |
-| full-screen tree UI | `ui.go` opens a `ui.custom` overlay that draws the thread with `›`, `├─`, `│` and `╰─`, folds a run of shell commands into `Ran N shell commands`, and closes each user turn with `✓ Worked for Ns` |
+| full-screen tree UI | `ui.go` opens a non-capturing `ui.custom` overlay that draws the thread with `›`, `├─`, `│` and `╰─`, shades and truncates your messages, renders Markdown, folds a run of shell commands into `Ran N shell commands` (with the tail of a failed command), and closes each user turn with `✓ Worked for Ns` |
 
 ## The UI
 
@@ -83,26 +83,42 @@ the conversation the way FreeHand does:
  ╰─ ✓ Worked for 58s
 ```
 
-The model's prose is indented under `│`, consecutive `bash` calls are folded
-by the command they ran (`Searched for`, `Read`, `Listed`, `Ran`), and command
-output stays out of the transcript. Thinking blocks are hidden. A failed command
-adds `· N failed`.
+Your message is a bold, shaded band across the width, with a prompt over 12
+lines cut to its first six, a count, and its last three. A harness-injected
+message that is one whole `<system-reminder>` block (such as Gas City's deferred
+mail notice) is not yours, so it renders instead as a dim `◇ system reminder`
+note in the thread. A harness note about a transcript edit is drawn as
+`◆ The model edited its own context · 0 → 590 lines`, as FreeHand draws it,
+instead of the raw `[harness]` line. The model's prose is indented under `│` and
+rendered as Markdown (headings, fenced code, lists, quotes, rules, and inline
+bold, italic, code, strikethrough and links).
+Consecutive `bash` calls are folded into one summary by the command they ran
+(`Searched for`, `Read`, `Listed`, `Ran`), in the present tense while one still
+runs and dim once the run is done. Ordinary command output stays out of the
+transcript. Thinking blocks are hidden. A failed command adds `· N failed`
+and shows the command, how it ended, and the last eight lines of its output;
+Ctrl+O expands every command in the run with its whole output and flashes what
+it did.
 
-Keys:
+While a request is in flight the thread's live end says what the model is doing
+(`● Thinking…`, `● Writing…` or `● Running…`), how long the turn has taken and
+`esc to interrupt`. Under it sits the command under way with its own clock, as
+in FreeHand's input area; while there is no command yet the row stays blank, so
+the label does not move up and down between thinking and running. The old braille `Working…` placeholder is gone; this
+is FreeHand's activity line, hung off the thread by a `┆` connector and moved
+from the input area to the last transcript row because PiG owns the dock.
 
-| Key | Action |
-|---|---|
-| Enter | send the prompt; while a run is going, queue it as a follow-up |
-| Shift+Enter / Ctrl+J | insert a newline; the editor wraps and scrolls past a few rows |
-| Up / Down | input history when the editor is empty, otherwise move between editor lines |
-| PageUp / PageDown | scroll the conversation |
-| Esc | stop the current run, or clear the editor when idle |
-| Ctrl+A / Ctrl+E / Ctrl+U / Ctrl+K / Ctrl+W | editor movement and editing, when the host forwards the key |
-| `/quit`, `/exit` | close the overlay and shut down the session |
-
-PiG's own bindings may claim a control key before the overlay sees it; typed
-text and Enter always reach the overlay. `Ctrl+C` and `Ctrl+D` keep their usual
-PiG behavior.
+The overlay does not capture the keyboard. PiG's editor keeps the rows at the
+bottom and owns typing, Enter, history, paste and slash commands, so a paste
+travels the ordinary input path instead of the overlay's focused-input queue.
+If PiG still closes the overlay because that queue fills, the extension mounts
+it again on a fresh queue with its state intact instead of dropping back to
+PiG's transcript.
+The overlay ends above the editor's top border, re-measures the prompt as it
+wraps, and reserves the rows of an open `/` or `@` completion list, so the
+editor's frame, its menu and the footer keep the rows they draw. It takes
+PageUp/PageDown for scrolling and Ctrl+O for command output, and otherwise
+stays out of the way.
 
 The overlay is skipped in `-p`, JSON and RPC modes, where there is no terminal
 UI. `ui.go` keeps the rendered frame until the conversation, editor or width
@@ -199,6 +215,15 @@ and `/tree` and `/fork` still work on PiG's log.
 - the footer drops the bar, cost and hint in Freehand's order as the terminal narrows,
   uses the meter's context figure, marks an edit estimate with `≈`, shrinks when an edit
   is adopted at the next request, and starts a resumed session at the previous context
+- the thread renders FreeHand's Markdown subset, strips terminal escapes, keeps the start
+  and end of a prompt over 12 lines, renders a whole `<system-reminder>` message as a dim
+  note rather than a prompt, and shows a failed command with its status and output
+- a harness transcript-edit note renders as a `◆` context-edit line, not the raw harness text
+- the activity line names thinking, writing and running, with the turn's clock and
+  `esc to interrupt`; the command under way sits below it with its own clock, and its row
+  is reserved while empty so the label does not jump
+- a full overlay input queue remounts the UI on a fresh queue rather than leaving the session
+  on PiG's transcript
 
 A live non-interactive run against Claude Haiku through OpenRouter exercised a
 tool call: the transcript held the user prompt, the assistant `bash` call, its

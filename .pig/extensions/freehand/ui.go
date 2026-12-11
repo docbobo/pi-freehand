@@ -3,7 +3,6 @@ package freehand
 import (
 	"encoding/json"
 	"fmt"
-	"math"
 	"os"
 	"regexp"
 	"strconv"
@@ -21,21 +20,24 @@ import (
 // microsoft/FreeHand's src/freehand/ui.py.
 const (
 	uiUserMark   = " › "
+	uiUserRest   = "   "
 	uiBranch     = " ├─ "
 	uiPipe       = " │  "
 	uiPipeBlank  = " │"
+	uiActivity   = " ┆" // connects the thread to the live activity line
 	uiClose      = " ╰─ "
-	uiIndent     = "    "
+	uiIndent     = " │    "   // tool output, under the thread
+	uiFailure    = " │      " // a failed command's output, one level further in
 	uiInputMark  = " › "
 	uiMaxInput   = 8192
 	uiMaxHistory = 100
 )
 
-// uiSpinner is the busy cycle. It turns every uiSpinnerTick while a request is
-// in flight, so the transcript shows the model is alive before its first token.
-var uiSpinner = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
-
-const uiSpinnerTick = 400 * time.Millisecond
+const (
+	uiClockTick    = 500 * time.Millisecond
+	uiDockRefresh  = 15 * time.Millisecond
+	uiStreamRender = 40 * time.Millisecond
+)
 
 var (
 	meterElapsed = regexp.MustCompile(`([0-9]+(?:\.[0-9]+)?) min elapsed`)
@@ -61,14 +63,23 @@ type uiTurn struct {
 	Prompt   string
 	HasUser  bool
 	Messages []uiMessage
-	Done     bool
-	Took     time.Duration
+	// Note is a harness note between turns, such as the model having edited
+	// its own transcript. FreeHand draws these as a ◆ line, not as a prompt.
+	Note string
+	Done bool
+	Took time.Duration
 }
 
 type uiToolState struct {
-	Done     bool
-	Error    bool
-	Duration time.Duration
+	Name       string
+	Command    string
+	Result     string
+	Timeout    float64
+	HasTimeout bool
+	Done       bool
+	Error      bool
+	Duration   time.Duration
+	Started    time.Time
 }
 
 type uiState struct {
@@ -80,7 +91,11 @@ type uiState struct {
 	streaming  *uiMessage
 	running    bool
 	runStart   time.Time
-	spinner    int
+	phase      string // thinking, writing or tool, as FreeHand's activity line names it
+	activeTool string
+	expanded   bool // ctrl+o: every shell command, with its output
+	flash      string
+	flashUntil time.Time
 	spinStop   chan struct{}
 	pending    time.Duration
 	input      []rune
@@ -91,15 +106,16 @@ type uiState struct {
 	quitArmed  time.Time
 	quit       bool
 	closed     bool
-	footer     footerSnapshot
 	invalidate func()
 	handle     *sdk.OverlayHandle
-	focused    bool
-	lastFocus  time.Time
 	lastStream time.Time
 	unsubWidth func()
+	unsubInput func()
 	width      int
 	height     int
+	dockRows   int
+	dockTimer  *time.Timer
+	mount      uint64
 	note       string
 	// Render runs again for every host invalidation, including resizes and
 	// theme changes. Keep the last frame so a quiet overlay costs a slice copy,
@@ -113,11 +129,13 @@ type uiState struct {
 }
 
 func newUIState() *uiState {
-	return &uiState{tools: map[string]uiToolState{}}
+	// Until the host reports an editor, assume its one-row form: top border,
+	// the input row, bottom border and footer.
+	return &uiState{tools: map[string]uiToolState{}, dockRows: 4}
 }
 
-// startUI opens the FreeHand-style full-screen transcript. It replaces PiG's
-// main transcript, editor and footer while it is open, so it draws all three.
+// startUI opens the FreeHand-style full-screen transcript. It covers PiG's
+// main transcript but leaves the editor and footer below it to the host.
 func (s *state) startUI(ctx sdk.Context) {
 	if !active(ctx) || !ctx.HasUI() || ctx.Mode() != "tui" {
 		return
@@ -130,64 +148,171 @@ func (s *state) startUI(ctx sdk.Context) {
 	u.theme = ctx.UITheme()
 	u.width = ctx.Width()
 	u.height = ctx.Height()
-	u.setFooter(s.footerSnapshot(ctx))
 	u.loadTranscript(transcriptPath(ctx))
 	unsub, err := ctx.OnWidthChange(func(c sdk.Context, _ int) {
 		u.setSize(c)
 		u.touch()
+		u.scheduleDockRefresh()
 	})
 	if err != nil {
 		u.note = "resize: " + err.Error()
 	} else {
 		u.unsubWidth = unsub
 	}
+	// The overlay does not capture the keyboard, so PiG's editor keeps typing,
+	// Enter, history and paste. Only the scroll keys are taken here.
+	if unsub, err := ctx.OnTerminalInput(func(data string) sdk.TerminalInputResult {
+		u.mu.Lock()
+		active := u.handle != nil && !u.closed
+		u.mu.Unlock()
+		if !active {
+			return sdk.TerminalInputResult{}
+		}
+		// The host editor owns typing, and this handler runs before it sees
+		// the chunk. Re-measure the dock once it has: a prompt that wraps to
+		// another row must shrink the transcript by that row, and re-rendering
+		// here would measure the text from before the key.
+		u.scheduleDockRefresh()
+		switch {
+		case sdktui.MatchesKey(data, sdktui.Key.Ctrl("o")):
+			u.mu.Lock()
+			u.expanded = !u.expanded
+			if u.expanded {
+				u.flash = "Showing every command and its output · ctrl+o to fold"
+			} else {
+				u.flash = "Folded shell commands · ctrl+o to show every command"
+			}
+			u.flashUntil = time.Now().Add(2 * time.Second)
+			time.AfterFunc(2*time.Second, u.touch)
+			u.touchLocked()
+			u.mu.Unlock()
+			return sdk.TerminalInputResult{Consume: true}
+		case sdktui.MatchesKey(data, sdktui.Key.PageUp):
+			u.mu.Lock()
+			u.scrollUp(10)
+			u.touchLocked()
+			u.mu.Unlock()
+			return sdk.TerminalInputResult{Consume: true}
+		case sdktui.MatchesKey(data, sdktui.Key.PageDown):
+			u.mu.Lock()
+			u.scrollDown(10)
+			u.touchLocked()
+			u.mu.Unlock()
+			return sdk.TerminalInputResult{Consume: true}
+		}
+		return sdk.TerminalInputResult{}
+	}); err != nil {
+		u.mu.Lock()
+		u.note = "input: " + err.Error()
+		u.mu.Unlock()
+	} else {
+		u.mu.Lock()
+		u.unsubInput = unsub
+		u.mu.Unlock()
+	}
+	u.scheduleDockRefresh()
 	go u.run(s)
 }
 
 func (u *uiState) run(s *state) {
-	comp := &overlayComponent{u: u}
-	u.mu.Lock()
-	u.invalidate = nil
-	u.mu.Unlock()
-	_, err := u.ctx.Custom(comp, sdk.RemoteOverlayOptions{
-		Overlay: true,
-		OnHandle: func(h *sdk.OverlayHandle) {
-			u.mu.Lock()
-			u.handle = h
-			u.mu.Unlock()
-			_ = h.Focus()
-		},
-		OverlayOptions: &sdk.OverlayOptions{
-			Width:     sdk.OverlayPercent(100),
-			MaxHeight: sdk.OverlayPercent(100),
-			Anchor:    "top-left",
-			Margin:    &sdk.OverlayMargin{All: intPtr(0)},
-		},
-	})
-	if err != nil {
-		u.ctx.Notify("freehand: "+err.Error(), "error")
+	// PiG closes a remote overlay when its message queue fills ("focused
+	// input queue is full"), which takes the full-screen UI down with it.
+	// Mount again on a fresh queue rather than leaving the session on PiG's
+	// transcript; the state and the transcript are unchanged.
+	delay := 200 * time.Millisecond
+	for {
+		u.mu.Lock()
+		u.mount++
+		mount := u.mount
+		u.closed = false
+		u.handle = nil
+		u.invalidate = nil
+		u.mu.Unlock()
+		u.scheduleDockRefresh()
+		comp := &overlayComponent{u: u, mount: mount}
+		_, err := u.ctx.Custom(comp, sdk.RemoteOverlayOptions{
+			Overlay: true,
+			OnHandle: func(h *sdk.OverlayHandle) {
+				u.mu.Lock()
+				if u.mount == mount {
+					u.handle = h
+				}
+				u.mu.Unlock()
+			},
+			OverlayOptions: &sdk.OverlayOptions{
+				Width:     sdk.OverlayPercent(100),
+				MaxHeight: sdk.OverlayPercent(100),
+				Anchor:    "top-left",
+				Margin:    &sdk.OverlayMargin{All: intPtr(0)},
+				// Leave the host editor focused. A capturing overlay drains a
+				// modal input lease that posts one message per key plus one
+				// invalidation per message; a paste overruns the SDK's 64-entry
+				// queue and closes the overlay with "focused input queue is full".
+				NonCapturing: true,
+			},
+		})
+		u.mu.Lock()
+		quit := u.quit
+		u.closed = true
+		u.handle = nil
+		u.invalidate = nil
+		u.mu.Unlock()
+		if quit {
+			break
+		}
+		if retriableOverlayError(err) {
+			time.Sleep(delay)
+			delay = min(2*time.Second, delay*2)
+			continue
+		}
+		if err != nil {
+			u.ctx.Notify("freehand: "+err.Error(), "error")
+		}
+		break
 	}
 	u.mu.Lock()
+	if u.dockTimer != nil {
+		u.dockTimer.Stop()
+		u.dockTimer = nil
+	}
 	quit := u.quit
-	u.closed = true
-	unsub := u.unsubWidth
-	u.unsubWidth = nil
+	unsubWidth, unsubInput := u.unsubWidth, u.unsubInput
+	u.unsubWidth, u.unsubInput = nil, nil
 	u.mu.Unlock()
-	if unsub != nil {
-		unsub()
+	if unsubInput != nil {
+		unsubInput()
+	}
+	if unsubWidth != nil {
+		unsubWidth()
 	}
 	if quit {
 		u.ctx.Shutdown()
 	}
 }
 
+// retriableOverlayError reports the close the host makes when its queue to a
+// remote overlay fills. The overlay can be mounted again on a fresh queue.
+func retriableOverlayError(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "input queue is full")
+}
+
 func intPtr(n int) *int { return &n }
 
 type overlayComponent struct {
-	u *uiState
+	u     *uiState
+	mount uint64
+}
+
+func (c *overlayComponent) current() bool {
+	c.u.mu.Lock()
+	defer c.u.mu.Unlock()
+	return c.u.mount == c.mount
 }
 
 func (c *overlayComponent) Render(width int) []string {
+	if !c.current() {
+		return nil
+	}
 	u := c.u
 	u.mu.Lock()
 	if u.frameGen == u.gen && u.frameW == width && u.frameH == u.height && u.frameScroll == u.scroll {
@@ -199,7 +324,7 @@ func (c *overlayComponent) Render(width int) []string {
 	u.mu.Unlock()
 
 	snap := u.snapshot()
-	out := snap.render(width, snap.height)
+	out := snap.renderBody(width, snap.height)
 
 	u.mu.Lock()
 	if u.gen == gen {
@@ -210,6 +335,9 @@ func (c *overlayComponent) Render(width int) []string {
 }
 
 func (c *overlayComponent) HandleInput(data string) (sdk.RemoteComponentResult, error) {
+	if !c.current() {
+		return sdk.RemoteComponentResult{}, nil
+	}
 	if sdktui.IsKeyRelease(data) {
 		return sdk.RemoteComponentResult{}, nil
 	}
@@ -240,46 +368,21 @@ func (c *overlayComponent) HandleMouse(event sdk.MouseEvent) (sdk.RemoteComponen
 
 func (c *overlayComponent) SetInvalidate(f func()) {
 	c.u.mu.Lock()
-	c.u.invalidate = f
-	c.u.mu.Unlock()
-}
-
-// SetFocused keeps the full-screen overlay on the keyboard after a run. PiG
-// puts focus back on its editor when the agent settles; without this the next
-// keystroke goes to an editor the overlay covers.
-func (c *overlayComponent) SetFocused(focused bool) {
-	c.u.mu.Lock()
-	c.u.focused = focused
-	handle, closed := c.u.handle, c.u.closed
-	retry := !focused && !closed && handle != nil && time.Since(c.u.lastFocus) > 150*time.Millisecond
-	if retry {
-		c.u.lastFocus = time.Now()
+	if c.u.mount == c.mount {
+		c.u.invalidate = f
 	}
 	c.u.mu.Unlock()
-	if retry {
-		go func() { _ = handle.Focus() }()
-	}
-}
-
-func (u *uiState) refocus() {
-	u.mu.Lock()
-	handle := u.handle
-	u.mu.Unlock()
-	if handle != nil {
-		_ = handle.Focus()
-	}
 }
 
 func (c *overlayComponent) Dispose() {
 	c.u.mu.Lock()
+	if c.u.mount != c.mount {
+		c.u.mu.Unlock()
+		return
+	}
 	c.u.closed = true
 	c.u.invalidate = nil
-	unsub := c.u.unsubWidth
-	c.u.unsubWidth = nil
 	c.u.mu.Unlock()
-	if unsub != nil {
-		unsub()
-	}
 }
 
 func (u *uiState) touch() {
@@ -290,21 +393,6 @@ func (u *uiState) touch() {
 	if f != nil {
 		f()
 	}
-}
-
-// overlayActive reports whether the full-screen UI is mounted and drawing the
-// footer itself, so the host footer can be left alone.
-func (u *uiState) overlayActive() bool {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	return u.handle != nil && !u.closed
-}
-
-func (u *uiState) setFooter(f footerSnapshot) {
-	u.mu.Lock()
-	u.footer = f
-	u.gen++
-	u.mu.Unlock()
 }
 
 func (u *uiState) setSize(ctx sdk.Context) {
@@ -320,6 +408,8 @@ func (u *uiState) agentStart() {
 		u.runStart = time.Now()
 	}
 	u.running = true
+	u.phase = "thinking"
+	u.activeTool = ""
 	u.note = ""
 	if u.spinStop == nil {
 		stop := make(chan struct{})
@@ -327,13 +417,14 @@ func (u *uiState) agentStart() {
 		go u.spin(stop)
 	}
 	u.mu.Unlock()
-	u.refocus()
 	u.touch()
 }
 
 func (u *uiState) agentEnd(took time.Duration) {
 	u.mu.Lock()
 	u.running = false
+	u.phase = ""
+	u.activeTool = ""
 	if u.spinStop != nil {
 		close(u.spinStop)
 		u.spinStop = nil
@@ -346,7 +437,6 @@ func (u *uiState) agentEnd(took time.Duration) {
 	}
 	u.pending = 0
 	u.mu.Unlock()
-	u.refocus()
 	u.touch()
 }
 
@@ -354,7 +444,7 @@ func (u *uiState) agentEnd(took time.Duration) {
 // own if the request ends before the channel is closed, so a stale goroutine
 // can never keep redrawing a quiet UI.
 func (u *uiState) spin(stop chan struct{}) {
-	ticker := time.NewTicker(uiSpinnerTick)
+	ticker := time.NewTicker(uiClockTick)
 	defer ticker.Stop()
 	for {
 		select {
@@ -366,42 +456,65 @@ func (u *uiState) spin(stop chan struct{}) {
 				u.mu.Unlock()
 				return
 			}
-			u.spinner++
 			u.mu.Unlock()
 			u.touch()
 		}
 	}
 }
 
-// awaitingOutput reports a request with nothing yet on screen: no text has
-// streamed and no tool is still running. That is exactly the gap where the
-// transcript would otherwise sit blank, so it gets the busy line.
-func (u *uiState) awaitingOutput() bool {
-	if !u.running {
-		return false
+// doing is what the model is doing right now, as FreeHand's activity line
+// names it: running the command under way, writing, or thinking.
+func (u *uiState) doing() string {
+	if st, ok := u.tools[u.activeTool]; ok && !st.Done && st.Name == "bash" {
+		return "Running"
 	}
-	if u.streaming != nil {
-		for _, b := range u.streaming.Blocks {
-			if b.Kind == "text" && strings.TrimSpace(b.Text) != "" {
-				return false
-			}
-		}
+	switch u.phase {
+	case "writing":
+		return "Writing"
+	case "tool":
+		return "Running"
+	default:
+		return "Thinking"
 	}
-	for _, st := range u.tools {
-		if !st.Done {
-			return false
-		}
-	}
-	return true
 }
 
-// busyLine draws the "Working…" row, spinner first.
-func (u *uiState) busyLine(width int) string {
-	text := u.theme.Fg("accent", uiSpinner[u.spinner%len(uiSpinner)]+" Working…")
-	if took := time.Since(u.runStart); took >= 2*time.Second {
-		text += u.theme.Fg("dim", " "+formatTook(took))
+// activityLines draw the live end of the thread: a breathing dot and what the
+// model is doing, for how long, and — as in FreeHand's input area — the
+// command under way with its own clock beneath it. FreeHand keeps this block in
+// the input area; here it is the last part of the transcript, above the host's
+// editor.
+func (u *uiState) activityLines(width int) []string {
+	if !u.running {
+		return nil
 	}
-	return truncateLine(u.mark(uiBranch)+text, width)
+	head := u.theme.Fg("accent", " ● ") + u.theme.Fg("accent", u.doing()+"…")
+	trail := "  " + formatTook(time.Since(u.runStart))
+	if tail := " · esc to interrupt"; sdktui.VisibleWidth(head)+len(trail)+len(tail)+1 <= width {
+		trail += tail
+	}
+	lines := []string{u.mark(uiActivity), truncateLine(head+u.theme.Fg("dim", trail), width)}
+	// Keep the command row even while there is no command: FreeHand's label
+	// then stays put when thinking turns into running and back, instead of
+	// moving up and down a row every time.
+	command := ""
+	if st, ok := u.tools[u.activeTool]; ok && !st.Done && st.Name == "bash" && st.Command != "" {
+		clock := " · " + formatTook(time.Since(st.Started))
+		room := max(12, width-sdktui.VisibleWidth(uiPipe)-2-len(clock))
+		first := strings.SplitN(st.Command, "\n", 2)[0]
+		command = u.mark(uiPipe) + u.theme.Fg("accent", "$ ") +
+			truncateLine(cleanText(first), room) + u.theme.Fg("dim", clock)
+	}
+	return append(lines, command)
+}
+
+// flashLines show the confirmation of a key that changed the view for a
+// couple of seconds, like FreeHand's flash, so a toggle with nothing to expand
+// in sight still answers.
+func (u *uiState) flashLines(width int) []string {
+	if u.flash == "" || !time.Now().Before(u.flashUntil) {
+		return nil
+	}
+	return []string{u.mark(uiPipe) + u.theme.Fg("dim", truncateLine(u.flash, max(1, width-sdktui.VisibleWidth(uiPipe))))}
 }
 
 func (u *uiState) currentTurn() *uiTurn {
@@ -419,7 +532,7 @@ func (u *uiState) addUser(text string) {
 	if t.HasUser && !t.Done && len(t.Messages) == 0 && t.Prompt == text {
 		return
 	}
-	if t.HasUser || len(t.Messages) > 0 {
+	if t.HasUser || len(t.Messages) > 0 || t.Note != "" {
 		if !t.Done {
 			t.Done = true
 			if t.Took == 0 && u.pending > 0 {
@@ -431,6 +544,26 @@ func (u *uiState) addUser(text string) {
 	}
 	t.Prompt, t.HasUser = text, true
 	u.pending = 0
+}
+
+// addNote appends a harness note after the current turn. It comes from the
+// transcript loader, so it is display state, not model input.
+func (u *uiState) addNote(text string) {
+	u.mu.Lock()
+	u.addNoteLocked(text)
+	u.mu.Unlock()
+}
+
+func (u *uiState) addNoteLocked(text string) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	t := u.currentTurn()
+	if !t.HasUser && len(t.Messages) == 0 && t.Note == "" {
+		t.Note = text
+		return
+	}
+	u.turns = append(u.turns, uiTurn{Note: text})
 }
 
 func (u *uiState) addMessage(m uiMessage) {
@@ -446,6 +579,7 @@ func (u *uiState) addMessage(m uiMessage) {
 			st := u.tools[id]
 			st.Done = true
 			st.Error = st.Error || m.Failed
+			st.Result = messageText(m)
 			u.tools[id] = st
 		}
 		u.currentTurn().Messages = append(u.currentTurn().Messages, m)
@@ -457,6 +591,23 @@ func (u *uiState) addMessage(m uiMessage) {
 	if len(m.Blocks) == 0 {
 		return
 	}
+	for _, b := range m.Blocks {
+		if b.Kind != "toolCall" || b.ID == "" {
+			continue
+		}
+		st := u.tools[b.ID]
+		if st.Name == "" {
+			st.Name = b.Name
+		}
+		if st.Command == "" && b.Name == "bash" {
+			st.Command = stringValue(b.Args["command"])
+		}
+		if timeout, ok := numberValue(b.Args["timeout_s"]); ok && timeout > 0 {
+			st.Timeout, st.HasTimeout = timeout, true
+		}
+		st.Started = time.Now()
+		u.tools[b.ID] = st
+	}
 	u.currentTurn().Messages = append(u.currentTurn().Messages, m)
 }
 
@@ -466,14 +617,32 @@ func (u *uiState) streamStart(m uiMessage) {
 	}
 	copy := m
 	u.streaming = &copy
+	u.phase = "thinking"
 }
 
-func (u *uiState) streamUpdate(m uiMessage) {
+// streamUpdate records one partial message and reports whether the frame
+// should be rebuilt. A provider can send many deltas a second; rendering every
+// one would keep the overlay worker busy and let PiG's 64-message queue fill.
+// The final message end always renders, so the last token is never lost.
+func (u *uiState) streamUpdate(m uiMessage) bool {
 	if m.Role != "assistant" {
-		return
+		return false
 	}
 	copy := m
 	u.streaming = &copy
+	for _, b := range m.Blocks {
+		if b.Kind == "text" && strings.TrimSpace(b.Text) != "" {
+			u.phase = "writing"
+		}
+	}
+	if u.phase == "" {
+		u.phase = "thinking"
+	}
+	if time.Since(u.lastStream) < uiStreamRender {
+		return false
+	}
+	u.lastStream = time.Now()
+	return true
 }
 
 func (u *uiState) streamEnd(m uiMessage) {
@@ -485,16 +654,28 @@ func (u *uiState) toolStart(id, name string) {
 	if id == "" {
 		return
 	}
-	u.tools[id] = uiToolState{}
+	st := u.tools[id]
+	st.Name, st.Started = name, time.Now()
+	st.Done, st.Error = false, false
+	u.tools[id] = st
+	u.activeTool = id
+	u.phase = "tool"
 }
 
-func (u *uiState) toolEnd(id string, isError bool, duration time.Duration) {
+func (u *uiState) toolEnd(id string, isError bool, duration time.Duration, output string) {
 	if id == "" {
 		return
 	}
 	st := u.tools[id]
 	st.Done, st.Error, st.Duration = true, isError, duration
+	if output != "" {
+		st.Result = output
+	}
 	u.tools[id] = st
+	if u.activeTool == id {
+		u.activeTool = ""
+	}
+	u.phase = "thinking"
 }
 
 func (u *uiState) setMeter(seconds time.Duration) {
@@ -531,10 +712,13 @@ func (u *uiState) replaceFromLines(lines []string) {
 			m := uiMessageFromMap(entry)
 			u.addMessage(m)
 		case "custom":
-			if stringValue(entry["customType"]) == meterType {
+			switch stringValue(entry["customType"]) {
+			case meterType:
 				if seconds, ok := meterSeconds(stringValue(entry["content"])); ok {
 					pending += seconds
 				}
+			case noteType:
+				u.addNoteLocked(stringValue(entry["content"]))
 			}
 		}
 	}
@@ -930,17 +1114,23 @@ func (u *uiState) snapshot() *uiState {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	c := &uiState{
-		theme:   u.theme,
-		tools:   make(map[string]uiToolState, len(u.tools)),
-		footer:  u.footer,
-		input:   append([]rune(nil), u.input...),
-		cursor:  u.cursor,
-		scroll:  u.scroll,
-		note:    u.note,
-		running: u.running,
-		width:   u.width,
-		height:  u.height,
-		turns:   make([]uiTurn, len(u.turns)),
+		theme:      u.theme,
+		tools:      make(map[string]uiToolState, len(u.tools)),
+		input:      append([]rune(nil), u.input...),
+		cursor:     u.cursor,
+		scroll:     u.scroll,
+		note:       u.note,
+		running:    u.running,
+		runStart:   u.runStart,
+		phase:      u.phase,
+		activeTool: u.activeTool,
+		expanded:   u.expanded,
+		flash:      u.flash,
+		flashUntil: u.flashUntil,
+		width:      u.width,
+		height:     u.height,
+		dockRows:   u.dockRows,
+		turns:      make([]uiTurn, len(u.turns)),
 	}
 	for id, st := range u.tools {
 		c.tools[id] = st
@@ -961,7 +1151,127 @@ func (u *uiState) snapshot() *uiState {
 	return c
 }
 
-func (u *uiState) render(width, height int) []string {
+// measureDock updates the rows PiG's dock draws below the overlay: the
+// editor's top border, its visible content rows, its bottom border and the
+// footer. The editor wraps its text itself, so read it and lay it out the way
+// the editor does instead of guessing a fixed height.
+func (u *uiState) measureDock(width int) bool {
+	u.mu.Lock()
+	height := u.height
+	u.mu.Unlock()
+	if width <= 0 || height <= 0 {
+		return false
+	}
+	text, err := u.ctx.GetEditorText()
+	if err != nil {
+		return false
+	}
+	// prompt-arrow draws "› " before the first row and gives the editor a
+	// width two cells narrower; the editor keeps one more cell for the cursor.
+	content := editorRows(text, max(1, width-3), editorLineLimit(height))
+	content += completionRows(text)
+	rows := content + 3 // top border, content, bottom border, footer
+	u.mu.Lock()
+	changed := u.dockRows != rows
+	if changed {
+		u.dockRows = rows
+		u.gen++
+	}
+	u.mu.Unlock()
+	return changed
+}
+
+// scheduleDockRefresh re-measures the editor after the host has handled the
+// input chunk this handler runs before. One timer covers a burst of keys; the
+// measurement reads whatever text is there when it fires, and a key that does
+// not change the dock's row count causes no render at all.
+func (u *uiState) scheduleDockRefresh() {
+	u.mu.Lock()
+	if u.dockTimer == nil && !u.closed {
+		u.dockTimer = time.AfterFunc(uiDockRefresh, u.refreshDock)
+	}
+	u.mu.Unlock()
+}
+
+func (u *uiState) refreshDock() {
+	u.mu.Lock()
+	u.dockTimer = nil
+	width, closed := u.width, u.closed
+	u.mu.Unlock()
+	if closed {
+		return
+	}
+	if u.measureDock(width) {
+		u.touch()
+	}
+}
+
+// completionRows is the extra dock height an open completion list adds. The
+// overlay must end above it, or the menu it is offering is hidden behind the
+// transcript. prompt-arrow's @ list shows up to eight paths and a position
+// row; PiG's / list shows its five-item window below the editor frame.
+func completionRows(text string) int {
+	lines := strings.Split(text, "\n")
+	last := strings.TrimLeft(lines[len(lines)-1], " \t")
+	if strings.HasPrefix(last, "/") && !strings.ContainsAny(last, " \t") {
+		return 6
+	}
+	fields := strings.Fields(last)
+	if len(fields) > 0 && strings.HasPrefix(fields[len(fields)-1], "@") {
+		return 9
+	}
+	return 0
+}
+
+// editorLineLimit is the editor's visible-line window: 30% of the terminal
+// rows, at least 5.
+func editorLineLimit(height int) int {
+	return max(5, height*3/10)
+}
+
+// editorRows lays text out the way PiG's editor does and counts the content
+// rows it draws, capped at the visible window.
+func editorRows(text string, width, limit int) int {
+	rows := 0
+	for _, line := range strings.Split(text, "\n") {
+		rows += wrappedRows(line, width)
+	}
+	if rows < 1 {
+		rows = 1
+	}
+	return min(rows, max(1, limit))
+}
+
+// wrappedRows counts the rows one logical line takes at width, breaking at a
+// space when the editor's word wrap would.
+func wrappedRows(line string, width int) int {
+	if line == "" {
+		return 1
+	}
+	width = max(1, width)
+	runes := []rune(line)
+	rows, used, space := 1, 0, -1
+	for i, r := range runes {
+		w := max(0, sdktui.VisibleWidth(string(r)))
+		if used+w > width && used > 0 {
+			if space >= 0 && used-space+w <= width {
+				used -= space
+			} else {
+				used = 0
+			}
+			rows++
+			space = -1
+		}
+		used += w
+		if i+1 < len(runes) && unicode.IsSpace(r) && !unicode.IsSpace(runes[i+1]) {
+			space = used
+		}
+	}
+	return rows
+}
+
+// renderBody draws the transcript above the rows the host dock owns.
+func (u *uiState) renderBody(width, height int) []string {
 	if width <= 0 {
 		width = 100
 	}
@@ -970,13 +1280,9 @@ func (u *uiState) render(width, height int) []string {
 	}
 	u.width, u.height = width, height
 	lines := u.conversationLines(width)
-	input := u.inputLines(width, height)
-	footer := renderFooter(width, u.footer, u.theme)
 	scroll := u.scroll
-	note := u.note
-	running := u.running
 
-	bodyHeight := height - 2 - len(input)
+	bodyHeight := height - u.dockRows
 	if bodyHeight < 1 {
 		bodyHeight = 1
 	}
@@ -992,25 +1298,15 @@ func (u *uiState) render(width, height int) []string {
 	for len(body) < bodyHeight {
 		body = append(body, "")
 	}
+	for i := range body {
+		body[i] = sdktui.TruncateToWidth(body[i], width, "", false)
+	}
+	return body
+}
 
-	out := make([]string, 0, height)
-	out = append(out, body...)
-	separator := u.theme.Fg("dim", strings.Repeat("─", width))
-	out = append(out, separator)
-	if note != "" && len(input) > 0 {
-		extra := u.theme.Fg("dim", "  "+note)
-		if running {
-			extra = u.theme.Fg("dim", "  "+note)
-		}
-		last := len(input) - 1
-		input[last] = joinRight(truncateLine(input[last], max(0, width-sdktui.VisibleWidth(extra))), extra, width)
-	}
-	out = append(out, input...)
-	out = append(out, footer)
-	for i := range out {
-		out[i] = sdktui.TruncateToWidth(out[i], width, "", false)
-	}
-	return out
+// render draws the overlay's frame: the transcript rows above the host dock.
+func (u *uiState) render(width, height int) []string {
+	return u.renderBody(width, height)
 }
 
 func joinRight(left, right string, width int) string {
@@ -1111,17 +1407,28 @@ func (u *uiState) conversationLines(width int) []string {
 	lines := make([]string, 0, 128)
 	for i := range u.turns {
 		t := &u.turns[i]
+		if t.Note != "" {
+			lines = append(lines, u.noteLines(t.Note, width)...)
+			lines = append(lines, "")
+			// The note can arrive while the turn it belongs to is still open,
+			// so its messages must render after it, not be skipped with it.
+		}
 		if t.HasUser {
-			lines = append(lines, u.markdown(uiUserMark, "   ", t.Prompt, width, false)...)
+			if reminder, ok := systemReminderText(t.Prompt); ok {
+				lines = append(lines, u.systemReminderLines(reminder, width)...)
+			} else {
+				lines = append(lines, u.userLines(t.Prompt, width)...)
+			}
 			lines = append(lines, u.mark(uiPipeBlank))
 		}
 		pending := make([]uiBlock, 0, 4)
-		flush := func() {
+		flush := func() bool {
 			if len(pending) == 0 {
-				return
+				return false
 			}
 			lines = append(lines, u.summaryLine(pending, width)...)
 			pending = pending[:0]
+			return true
 		}
 		for _, m := range t.Messages {
 			if m.Role != "assistant" {
@@ -1133,8 +1440,13 @@ func (u *uiState) conversationLines(width int) []string {
 					if strings.TrimSpace(b.Text) == "" {
 						continue
 					}
-					flush()
-					lines = append(lines, u.markdown(uiBranch, uiPipe, b.Text, width, false)...)
+					if flush() {
+						// A run summary and the prose that follows it are
+						// separate steps on the thread, with a pipe row
+						// between them.
+						lines = append(lines, u.mark(uiPipeBlank))
+					}
+					lines = append(lines, u.markdown(uiBranch, uiPipe, b.Text, width)...)
 					lines = append(lines, u.mark(uiPipeBlank))
 				case "toolCall":
 					pending = append(pending, b)
@@ -1144,8 +1456,10 @@ func (u *uiState) conversationLines(width int) []string {
 		if t == &u.turns[len(u.turns)-1] && u.streaming != nil {
 			for _, b := range u.streaming.Blocks {
 				if b.Kind == "text" && strings.TrimSpace(b.Text) != "" {
-					flush()
-					lines = append(lines, u.markdown(uiBranch, uiPipe, b.Text, width, false)...)
+					if flush() {
+						lines = append(lines, u.mark(uiPipeBlank))
+					}
+					lines = append(lines, u.markdown(uiBranch, uiPipe, b.Text, width)...)
 					lines = append(lines, u.mark(uiPipeBlank))
 				} else if b.Kind == "toolCall" {
 					pending = append(pending, b)
@@ -1154,10 +1468,18 @@ func (u *uiState) conversationLines(width int) []string {
 		}
 		flush()
 		if t.Done {
-			line := u.theme.Fg("success", "✓") + " " + u.theme.Fg("dim", "Worked for "+formatTook(t.Took))
-			if t.Took <= 0 {
-				line = u.theme.Fg("success", "✓") + " " + u.theme.Fg("dim", "Done")
+			// The receipt closes the turn off the thread, not off the last
+			// branch: a turn that ends in a tool summary gets the same blank
+			// pipe a text reply already left behind.
+			blank := u.mark(uiPipeBlank)
+			if len(lines) == 0 || lines[len(lines)-1] != blank {
+				lines = append(lines, blank)
 			}
+			took := "Done"
+			if t.Took > 0 {
+				took = "Worked for " + formatTook(t.Took)
+			}
+			line := u.theme.Fg("success", "✓") + " " + u.theme.Fg("dim", took)
 			lines = append(lines, u.wrap(uiClose, uiIndent, line, width, false)...)
 			lines = append(lines, "")
 		}
@@ -1166,58 +1488,321 @@ func (u *uiState) conversationLines(width int) []string {
 	for len(lines) > 0 && lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
 	}
-	if u.awaitingOutput() {
-		lines = append(lines, u.busyLine(width))
-	}
+	lines = append(lines, u.activityLines(width)...)
+	lines = append(lines, u.flashLines(width)...)
 	if len(lines) > 2000 {
 		lines = lines[len(lines)-2000:]
 	}
 	return lines
 }
 
+var editedTranscriptRe = regexp.MustCompile(`^loaded your edited transcript \(([^)]*)\)\.?$`)
+
+// noteLines draw a harness note the way FreeHand draws a context edit: a ◆
+// line with a bold label and a dim detail, outside the thread.
+func (u *uiState) noteLines(text string, width int) []string {
+	text = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), "[harness] "))
+	if match := editedTranscriptRe.FindStringSubmatch(text); match != nil {
+		detail := strings.ReplaceAll(match[1], " -> ", " → ")
+		line := " ◆ " + u.theme.Bold("The model edited its own context") + u.theme.Fg("dim", " · "+detail)
+		return u.wrap("", "", line, width, false)
+	}
+	// Other harness notes (a transcript that could not be parsed, an image
+	// that could not be read) say what happened, without claiming an edit.
+	return u.wrap(" ◆ ", "   ", u.theme.Fg("dim", text), width, false)
+}
+
+// systemReminderRe matches a message the harness injects between turns, such
+// as Gas City's deferred mail reminder. It arrives in the user role, but it is
+// not something the person typed.
+var systemReminderRe = regexp.MustCompile(`(?s)^\s*<system-reminder>\s*(.*?)\s*</system-reminder>\s*$`)
+
+func systemReminderText(text string) (string, bool) {
+	match := systemReminderRe.FindStringSubmatch(text)
+	if match == nil {
+		return "", false
+	}
+	return match[1], true
+}
+
+// systemReminderLines draw an injected reminder as a dim note in the thread
+// instead of the shaded band a typed prompt gets, so it cannot be mistaken for
+// your own message.
+func (u *uiState) systemReminderLines(text string, width int) []string {
+	out := []string{
+		u.mark(uiPipeBlank),
+		u.mark(uiPipe) + u.theme.Fg("warning", "◇ system reminder"),
+	}
+	for _, line := range strings.Split(strings.TrimRight(cleanText(text), "\n"), "\n") {
+		if strings.TrimSpace(line) == "" {
+			out = append(out, u.mark(uiPipeBlank))
+			continue
+		}
+		out = append(out, u.wrap(uiPipe, uiPipe, u.theme.Fg("dim", line), width, false)...)
+	}
+	return out
+}
+
+// userLines draw what you sent: a shaded band across the full width, as
+// FreeHand sets a person's words apart from the thread. A very long prompt
+// keeps its start, its end and a count of what is left out.
+func (u *uiState) userLines(text string, width int) []string {
+	text = cleanText(text)
+	raw := strings.Split(strings.TrimRight(strings.ReplaceAll(text, "\r\n", "\n"), "\n"), "\n")
+	if len(raw) > 12 {
+		raw = append(raw[:6:6], append([]string{fmt.Sprintf("… %d more lines", len(raw)-9)}, raw[len(raw)-3:]...)...)
+	}
+	out := make([]string, 0, len(raw))
+	for i, line := range raw {
+		first, rest := uiUserRest, uiUserRest
+		if i == 0 {
+			first = uiUserMark
+		}
+		rendered := u.wrapStyled(first, rest, u.theme.Bold(cleanText(line)), width)
+		for _, row := range rendered {
+			row = padVisible(row, width)
+			out = append(out, u.theme.Bg("userMessageBg", row))
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, u.theme.Bg("userMessageBg", padVisible(u.mark(uiUserMark), width)))
+	}
+	return out
+}
+
+func padVisible(line string, width int) string {
+	return line + strings.Repeat(" ", max(0, width-sdktui.VisibleWidth(line)))
+}
+
+// formatTook is FreeHand's tui.duration: whole seconds, zero-padded minutes
+// within an hour, and hours past that.
 func formatTook(took time.Duration) string {
-	if took <= 0 {
-		return "0s"
-	}
-	seconds := int(math.Round(took.Seconds()))
-	if seconds < 1 {
-		return "0s"
-	}
-	if seconds < 60 {
+	seconds := int(took.Seconds())
+	switch {
+	case seconds < 60:
 		return fmt.Sprintf("%ds", seconds)
+	case seconds < 3600:
+		return fmt.Sprintf("%dm %02ds", seconds/60, seconds%60)
+	default:
+		return fmt.Sprintf("%dh %02dm", seconds/3600, seconds%3600/60)
 	}
-	minutes := seconds / 60
-	seconds -= minutes * 60
-	if seconds == 0 {
-		return fmt.Sprintf("%dm", minutes)
+}
+
+// bashParts split a bash result into its output, whether it succeeded, and
+// the status FreeHand puts at the right of the call ("2.0s", "exit 1 · 2.0s").
+func bashParts(result string) (body string, ok bool, status string) {
+	result = strings.TrimRight(result, "\n")
+	tail := result
+	if i := strings.LastIndex(result, "\n"); i >= 0 {
+		if candidate := result[i+1:]; strings.HasPrefix(strings.TrimSpace(candidate), "[") {
+			body, tail = result[:i], candidate
+		}
 	}
-	return fmt.Sprintf("%dm %ds", minutes, seconds)
+	if !strings.HasPrefix(strings.TrimSpace(tail), "[") {
+		return result, false, ""
+	}
+	fields := strings.Split(strings.Trim(strings.TrimSpace(tail), "[]"), ", ")
+	if len(fields) == 0 {
+		return body, false, ""
+	}
+	ok = fields[0] == "exit 0"
+	if ok {
+		fields = fields[1:]
+	}
+	return body, ok, strings.Join(fields, " · ")
+}
+
+// tailLines keeps the end of a failed command's output, where the reason is,
+// and counts what it left out first.
+func tailLines(body string, limit int, hint string) []string {
+	lines := strings.Split(strings.TrimRight(body, "\n"), "\n")
+	if len(lines) <= limit {
+		return lines
+	}
+	head := []string{fmt.Sprintf("… +%d earlier lines%s", len(lines)-limit+1, hint)}
+	return append(head, lines[len(lines)-(limit-1):]...)
 }
 
 func (u *uiState) summaryLine(pending []uiBlock, width int) []string {
 	names := make([]string, 0, len(pending))
-	other := 0
+	others := make([]uiBlock, 0, 2)
 	active := false
-	failed := 0
+	failed := make([]uiBlock, 0, 2)
 	for _, call := range pending {
 		if call.Name == "bash" {
 			names = append(names, stringValue(call.Args["command"]))
 		} else {
-			other++
+			others = append(others, call)
 		}
 		st := u.tools[call.ID]
 		if !st.Done {
 			active = true
 		}
-		if st.Error {
-			failed++
+		if st.Error && call.Name == "bash" {
+			failed = append(failed, call)
 		}
 	}
-	text := summaryTextWithTools(names, other, active)
-	if failed > 0 {
-		text += " · " + itoa(failed) + " failed"
+	out := make([]string, 0, 4)
+	if len(names) > 0 {
+		// FreeHand dims the folded run once it is done; while one call still
+		// runs the present-tense line stays in the normal color, and only a
+		// failed count takes the error color.
+		styled := summaryTextWithTools(names, 0, active)
+		if !active {
+			styled = u.theme.Fg("dim", styled)
+		}
+		if len(failed) > 0 && !u.expanded {
+			styled += u.theme.Fg("error", " · "+itoa(len(failed))+" failed")
+		}
+		out = append(out, u.wrapStyled(uiBranch, u.theme.Fg("borderMuted", uiPipe), styled, width)...)
 	}
-	return u.wrap(uiBranch, uiPipe, text, width, active)
+	for _, call := range others {
+		out = append(out, u.otherToolDetail(call, width)...)
+	}
+	if len(names) == 0 {
+		return out
+	}
+	if u.expanded {
+		for _, call := range pending {
+			if call.Name == "bash" {
+				out = append(out, u.commandDetail(call, false, width)...)
+			}
+		}
+		return out
+	}
+	for i, call := range failed {
+		if i >= 3 {
+			break
+		}
+		out = append(out, u.commandDetail(call, true, width)...)
+	}
+	if len(failed) > 3 {
+		more := fmt.Sprintf("… and %d more failed", len(failed)-3)
+		if width >= 56 {
+			more += " (ctrl+o for every command)"
+		} else {
+			more += " (ctrl+o)"
+		}
+		out = append(out, u.mark(uiIndent)+u.theme.Fg("dim", more))
+	}
+	return out
+}
+
+// otherToolDetail draws a call that is not bash the way FreeHand's result()
+// does: the tool and its arguments as a branch, then the first lines of what
+// it returned.
+func (u *uiState) otherToolDetail(call uiBlock, width int) []string {
+	st := u.tools[call.ID]
+	args, _ := json.Marshal(call.Args)
+	shown := cleanText(string(args))
+	if shown == "" || shown == "null" {
+		shown = "{}"
+	}
+	head := u.mark(uiBranch) + u.theme.Bold(call.Name) + "(" +
+		u.theme.Fg("dim", truncateLine(shown, max(12, width-sdktui.VisibleWidth(uiBranch)-len(call.Name)-4))) + ")"
+	if st.Error {
+		head += u.theme.Fg("error", " failed")
+	} else if st.Duration > 0 {
+		head += u.theme.Fg("dim", " "+formatTook(st.Duration))
+	}
+	out := []string{truncateLine(head, width)}
+	body := strings.TrimRight(cleanText(st.Result), "\n")
+	if body != "" {
+		lines := strings.Split(body, "\n")
+		if len(lines) > 3 {
+			lines = lines[:3]
+		}
+		for _, line := range lines {
+			out = append(out, u.mark(uiIndent)+u.theme.Fg("dim", truncateLine(line, width-sdktui.VisibleWidth(uiIndent))))
+		}
+	}
+	return out
+}
+
+// commandDetail is one shell command under its run's summary: with *failed*
+// it is a failure, showing the end of its output; otherwise ctrl+o shows every
+// command whole.
+func (u *uiState) commandDetail(call uiBlock, failed bool, width int) []string {
+	st := u.tools[call.ID]
+	command := st.Command
+	if command == "" {
+		command = stringValue(call.Args["command"])
+	}
+	lines := strings.Split(strings.TrimRight(cleanText(command), "\n"), "\n")
+	first := ""
+	if len(lines) > 0 {
+		first = lines[0]
+	}
+	body, ok, status := bashParts(st.Result)
+	if status == "" && st.Duration > 0 {
+		status = formatTook(st.Duration)
+	}
+	// FreeHand marks a failed command's status in the error color, a running
+	// one in the accent, and a successful one dim.
+	statusRole := "dim"
+	if !st.Done {
+		status = "running"
+		statusRole = "accent"
+	} else if failed || st.Error || !ok {
+		statusRole = "error"
+	}
+	lead := uiPipe + "  "
+	if failed {
+		lead = uiIndent
+	}
+	out := make([]string, 0, 8)
+	head := u.mark(lead) + u.theme.Fg("accent", "$ ") + cleanText(first)
+	if len(lines) > 1 {
+		head += u.theme.Fg("dim", fmt.Sprintf(" +%d line%s", len(lines)-1, plural(len(lines)-1)))
+	}
+	if st.HasTimeout {
+		head += u.theme.Fg("dim", " · timeout "+formatTook(time.Duration(st.Timeout*float64(time.Second))))
+	}
+	if status != "" {
+		head += u.theme.Fg(statusRole, " · "+status)
+	}
+	out = append(out, truncateLine(head, width))
+	for _, line := range lines[1:] {
+		if line == "" {
+			continue
+		}
+		out = append(out, u.mark(lead+"  ")+u.theme.Fg("dim", truncateLine(cleanText(line), width-sdktui.VisibleWidth(lead)-2)))
+	}
+	if failed || u.expanded {
+		all := strings.Split(strings.TrimRight(cleanText(body), "\n"), "\n")
+		if !failed && len(all) > 500 {
+			all = append(all[:500], fmt.Sprintf("… +%d lines", len(all)-500))
+		}
+		if failed {
+			hint := ""
+			if !u.expanded {
+				if width >= 56 {
+					hint = " (ctrl+o for all of it)"
+				} else {
+					hint = " (ctrl+o)"
+				}
+			}
+			all = tailLines(body, 8, hint)
+		}
+		if len(all) == 1 && all[0] == "" {
+			all = nil
+		}
+		lead := uiIndent
+		if failed {
+			lead = uiFailure
+		}
+		for _, line := range all {
+			out = append(out, u.mark(lead)+u.theme.Fg("dim", truncateLine(cleanText(line), width-sdktui.VisibleWidth(lead))))
+		}
+	}
+	return out
+}
+
+func plural(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
 }
 
 var (
@@ -1312,34 +1897,9 @@ func summaryTextWithTools(commands []string, other int, active bool) string {
 
 func itoa(n int) string { return strconv.Itoa(n) }
 
-func (u *uiState) markdown(first, rest, text string, width int, dim bool) []string {
-	return u.wrap(first, rest, text, width, dim)
-}
-
-// wrap lays out one logical block under a first-line mark and a continuation
-// mark, wrapping at width while accounting for the marks.
-func (u *uiState) wrap(first, rest, text string, width int, dim bool) []string {
-	firstW := sdktui.VisibleWidth(first)
-	restW := sdktui.VisibleWidth(rest)
-	avail := max(10, width-max(firstW, restW))
-	raw := strings.Split(strings.TrimRight(strings.ReplaceAll(text, "\r\n", "\n"), "\n"), "\n")
-	out := make([]string, 0, len(raw))
-	for i, line := range raw {
-		if i == 0 {
-			out = append(out, u.markdownLine(line, first, rest, avail, dim)...)
-			continue
-		}
-		out = append(out, u.markdownLine(line, rest, rest, avail, dim)...)
-	}
-	if len(out) == 0 {
-		out = append(out, rest)
-	}
-	return out
-}
-
-// mark paints a structural glyph: the tree's pipes and branches recede into
-// the theme's border tone, while the prompt arrow keeps the accent. Spaces are
-// left unpainted so the frame stays free of useless escapes.
+// mark paints a structural glyph: the thread recedes into the theme's border
+// tone, while the prompt arrow keeps the accent. Trailing spaces stay
+// unpainted so the frame is free of useless escapes.
 func (u *uiState) mark(glyph string) string {
 	trimmed := strings.TrimRight(glyph, " ")
 	if strings.TrimSpace(trimmed) == "" {
@@ -1352,31 +1912,235 @@ func (u *uiState) mark(glyph string) string {
 	return u.theme.Fg(role, trimmed) + glyph[len(trimmed):]
 }
 
-func (u *uiState) markdownLine(line, mark, rest string, avail int, dim bool) []string {
-	trimmed := strings.TrimSpace(line)
-	if trimmed == "" {
-		return []string{u.mark(rest)}
-	}
-	style := func(s string) string { return s }
+func (u *uiState) markdown(first, rest, text string, width int) []string {
+	return u.markdownBlock(first, rest, text, width)
+}
+
+// cleanText removes terminal control sequences from model or command text, as
+// FreeHand's clean() does: written raw they act on the terminal (clear it, move
+// the cursor, set the clipboard) instead of being read. Newlines and tabs stay.
+var ansiControl = regexp.MustCompile("\x1b\\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\\][^\x07\x1b]*(?:\x07|\x1b\\\\)|\x1b[()][A-Z0-9]|[\x00-\x08\x0b-\x1f\x7f]")
+
+func cleanText(text string) string {
+	return ansiControl.ReplaceAllString(text, "")
+}
+
+// wrap lays out one logical block under a first-line mark and a continuation
+// mark, wrapping at width while accounting for the marks.
+func (u *uiState) wrap(first, rest, text string, width int, dim bool) []string {
 	if dim {
-		style = func(s string) string { return u.theme.Fg("dim", s) }
-	} else if strings.HasPrefix(trimmed, "#") {
-		trimmed = strings.TrimLeft(trimmed, "# ")
-		style = func(s string) string { return u.theme.Fg("accent", s) }
+		text = u.theme.Fg("dim", text)
 	}
-	segments := sdktui.WrapTextWithAnsi(style(trimmed), avail)
-	if len(segments) == 0 {
-		segments = []string{""}
-	}
-	out := make([]string, 0, len(segments))
-	for i, segment := range segments {
+	return u.wrapStyled(first, rest, text, width)
+}
+
+// wrapStyled is wrap for text that already carries ANSI styles. The existing
+// wrapper counts cells and never cuts an escape sequence.
+func (u *uiState) wrapStyled(first, rest, text string, width int) []string {
+	firstW := sdktui.VisibleWidth(first)
+	restW := sdktui.VisibleWidth(rest)
+	avail := max(10, width-max(firstW, restW))
+	raw := strings.Split(strings.TrimRight(strings.ReplaceAll(text, "\r\n", "\n"), "\n"), "\n")
+	out := make([]string, 0, len(raw))
+	for i, line := range raw {
+		mark := rest
 		if i == 0 {
-			out = append(out, u.mark(mark)+segment)
-		} else {
-			out = append(out, u.mark(rest)+segment)
+			mark = first
+		}
+		if strings.TrimSpace(stripANSI(line)) == "" {
+			out = append(out, u.mark(mark))
+			continue
+		}
+		segments := sdktui.WrapTextWithAnsi(line, avail)
+		if len(segments) == 0 {
+			segments = []string{""}
+		}
+		for j, segment := range segments {
+			prefix := rest
+			if i == 0 && j == 0 {
+				prefix = first
+			}
+			out = append(out, u.mark(prefix)+segment)
 		}
 	}
+	if len(out) == 0 {
+		out = append(out, u.mark(rest))
+	}
 	return out
+}
+
+func stripANSI(text string) string {
+	return ansiControl.ReplaceAllString(text, "")
+}
+
+// markdownBlock renders the Markdown subset FreeHand's terminal thread uses:
+// headings without their #s, fenced code, lists, quotes and rules. Inline
+// bold, italic, code, strikethrough and links are styled, and all text is
+// cleaned before it is written.
+func (u *uiState) markdownBlock(first, rest, text string, width int) []string {
+	text = cleanText(text)
+	raw := strings.Split(strings.TrimRight(strings.ReplaceAll(text, "\r\n", "\n"), "\n"), "\n")
+	out := make([]string, 0, len(raw))
+	started := false
+	fence := false
+	for _, line := range raw {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			fence = !fence
+			continue
+		}
+		mark := rest
+		body := line
+		switch {
+		case fence:
+			body = u.theme.Fg("mdCodeBlock", line)
+		case trimmed == "":
+			if started {
+				out = append(out, u.mark(rest))
+			}
+			continue
+		case strings.HasPrefix(trimmed, "#"):
+			level := 0
+			for level < len(trimmed) && trimmed[level] == '#' {
+				level++
+			}
+			body = strings.TrimSpace(trimmed[level:])
+			body = u.inline(body)
+			body = u.theme.Fg("mdHeading", body)
+			if level <= 1 {
+				body = u.theme.Underline(u.theme.Italic(u.theme.Bold(body)))
+			} else {
+				body = u.theme.Bold(body)
+			}
+		case isRule(trimmed):
+			body = u.theme.Fg("mdHr", "---")
+		case isBullet(trimmed):
+			body = u.theme.Fg("mdListBullet", "- ") + u.inline(trimmed[2:])
+		case isNumbered(trimmed):
+			n, item := splitNumbered(trimmed)
+			body = u.theme.Fg("mdListBullet", n+". ") + u.inline(item)
+		case strings.HasPrefix(trimmed, ">"):
+			quote := strings.TrimSpace(strings.TrimPrefix(trimmed, ">"))
+			body = u.theme.Fg("mdQuoteBorder", "│ ") + u.theme.Fg("mdQuote", u.inline(quote))
+		default:
+			body = u.inline(line)
+		}
+		if !started {
+			mark = first
+			started = true
+		}
+		rendered := u.wrapStyled(mark, rest, body, width)
+		out = append(out, rendered...)
+	}
+	if len(out) == 0 {
+		out = append(out, u.mark(rest))
+	}
+	return out
+}
+
+func isRule(line string) bool {
+	if len(line) < 3 {
+		return false
+	}
+	ch := line[0]
+	if ch != '-' && ch != '*' && ch != '_' {
+		return false
+	}
+	for i := 0; i < len(line); i++ {
+		if line[i] != ch {
+			return false
+		}
+	}
+	return true
+}
+
+func isBullet(line string) bool {
+	return len(line) >= 2 && (line[0] == '-' || line[0] == '*' || line[0] == '+') && line[1] == ' '
+}
+
+func isNumbered(line string) bool {
+	if line == "" || line[0] < '0' || line[0] > '9' {
+		return false
+	}
+	i := 0
+	for i < len(line) && line[i] >= '0' && line[i] <= '9' {
+		i++
+	}
+	return i+1 < len(line) && (line[i] == '.' || line[i] == ')') && line[i+1] == ' '
+}
+
+func splitNumbered(line string) (string, string) {
+	i := 0
+	for i < len(line) && line[i] >= '0' && line[i] <= '9' {
+		i++
+	}
+	return line[:i], strings.TrimSpace(line[i+1:])
+}
+
+// inline styles the Markdown a paragraph can carry: **bold**, *italic*,
+// `code`, ~~strike~~ and [text](url). Links are shown as text and address, as
+// FreeHand's terminal renderer does, instead of as an OSC 8 hyperlink.
+func (u *uiState) inline(text string) string {
+	var b strings.Builder
+	for i := 0; i < len(text); {
+		if text[i] == '\\' && i+1 < len(text) {
+			b.WriteByte(text[i+1])
+			i += 2
+			continue
+		}
+		if strings.HasPrefix(text[i:], "**") {
+			if end := strings.Index(text[i+2:], "**"); end >= 0 {
+				b.WriteString(u.theme.Bold(u.inline(text[i+2 : i+2+end])))
+				i += 2 + end + 2
+				continue
+			}
+		}
+		if strings.HasPrefix(text[i:], "~~") {
+			if end := strings.Index(text[i+2:], "~~"); end >= 0 {
+				b.WriteString(u.theme.Strikethrough(u.inline(text[i+2 : i+2+end])))
+				i += 2 + end + 2
+				continue
+			}
+		}
+		if text[i] == '`' {
+			if end := strings.IndexByte(text[i+1:], '`'); end >= 0 {
+				b.WriteString(u.theme.Fg("mdCode", text[i+1:i+1+end]))
+				i += 1 + end + 1
+				continue
+			}
+		}
+		if (text[i] == '*' || text[i] == '_') && (i == 0 || !isWordByte(text[i-1])) {
+			marker := text[i]
+			if end := strings.IndexByte(text[i+1:], marker); end > 0 {
+				b.WriteString(u.theme.Italic(u.inline(text[i+1 : i+1+end])))
+				i += 1 + end + 1
+				continue
+			}
+		}
+		if text[i] == '[' {
+			if close := strings.IndexByte(text[i:], ']'); close >= 0 {
+				rest := text[i+close:]
+				if strings.HasPrefix(rest, "](") {
+					if end := strings.IndexByte(rest, ')'); end >= 0 {
+						label, url := text[i+1:i+close], rest[2:end]
+						b.WriteString(u.theme.Underline(u.theme.Fg("mdLink", u.inline(label))))
+						b.WriteString(" (")
+						b.WriteString(u.theme.Fg("mdLinkUrl", url))
+						b.WriteString(")")
+						i += close + end + 1
+						continue
+					}
+				}
+			}
+		}
+		b.WriteByte(text[i])
+		i++
+	}
+	return b.String()
+}
+
+func isWordByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_'
 }
 
 func osReadFile(path string) ([]byte, error)     { return os.ReadFile(path) }
@@ -1411,9 +2175,11 @@ func registerUIEvents(e *sdk.Extension, s *state) {
 			return nil, nil
 		}
 		u.mu.Lock()
-		u.streamUpdate(m)
+		render := u.streamUpdate(m)
 		u.mu.Unlock()
-		u.touch()
+		if render {
+			u.touch()
+		}
 		return nil, nil
 	})
 	e.OnEvent(sdk.EventMessageEnd, func(ctx sdk.Context, data map[string]any) (any, error) {
@@ -1437,7 +2203,16 @@ func registerUIEvents(e *sdk.Extension, s *state) {
 			return nil, nil
 		}
 		u.mu.Lock()
-		u.toolStart(stringValue(data["toolCallId"]), stringValue(data["toolName"]))
+		id, name := stringValue(data["toolCallId"]), stringValue(data["toolName"])
+		u.toolStart(id, name)
+		if args := mapValue(data["args"]); args != nil {
+			st := u.tools[id]
+			st.Command = stringValue(args["command"])
+			if timeout, ok := numberValue(args["timeout_s"]); ok && timeout > 0 {
+				st.Timeout, st.HasTimeout = timeout, true
+			}
+			u.tools[id] = st
+		}
 		u.mu.Unlock()
 		u.touch()
 		return nil, nil
@@ -1449,8 +2224,13 @@ func registerUIEvents(e *sdk.Extension, s *state) {
 		}
 		duration := time.Duration(numberOrZero(data["durationMs"]) * float64(time.Millisecond))
 		isError, _ := data["isError"].(bool)
+		result := mapValue(data["result"])
+		output := ""
+		if result != nil {
+			output = messageText(uiMessage{Blocks: uiBlocks(result["content"])})
+		}
 		u.mu.Lock()
-		u.toolEnd(stringValue(data["toolCallId"]), isError, duration)
+		u.toolEnd(stringValue(data["toolCallId"]), isError, duration, output)
 		u.mu.Unlock()
 		u.touch()
 		return nil, nil
@@ -1474,7 +2254,6 @@ func registerUIEvents(e *sdk.Extension, s *state) {
 	e.OnEvent(sdk.EventAgentSettled, func(ctx sdk.Context, _ map[string]any) (any, error) {
 		s.installFooter(ctx)
 		if s.ui != nil {
-			s.ui.refocus()
 			s.ui.touch()
 		}
 		return nil, nil

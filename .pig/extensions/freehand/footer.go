@@ -86,14 +86,6 @@ func (s *state) installFooter(ctx sdk.Context) {
 		return // not the Freehand project: leave PiG alone
 	}
 	snapshot := s.footerSnapshot(ctx)
-	if s.ui != nil {
-		s.ui.setFooter(snapshot)
-		if s.ui.overlayActive() {
-			// The overlay draws its own footer. Replacing the host footer here
-			// takes keyboard focus back to PiG's editor, under the overlay.
-			return
-		}
-	}
 	theme := ctx.UITheme()
 	_ = ctx.SetFooterRenderer(func(width int) []string {
 		return []string{renderFooter(width, snapshot, theme)}

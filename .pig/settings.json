@@ -1,7 +1,10 @@
 {
   "$schema": "https://pi.dev/schemas/settings.schema.json",
-  "defaultTools": ["bash"],
+  "defaultTools": [
+    "bash"
+  ],
   "compaction": {
     "enabled": false
-  }
+  },
+  "theme": "freehand"
 }
