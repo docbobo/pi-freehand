@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
 	sdktui "github.com/MichaelKinsy/PiG/extensions/sdk/tui"
@@ -29,6 +30,12 @@ const (
 	uiMaxInput   = 8192
 	uiMaxHistory = 100
 )
+
+// uiSpinner is the busy cycle. It turns every uiSpinnerTick while a request is
+// in flight, so the transcript shows the model is alive before its first token.
+var uiSpinner = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+
+const uiSpinnerTick = 400 * time.Millisecond
 
 var (
 	meterElapsed = regexp.MustCompile(`([0-9]+(?:\.[0-9]+)?) min elapsed`)
@@ -73,6 +80,8 @@ type uiState struct {
 	streaming  *uiMessage
 	running    bool
 	runStart   time.Time
+	spinner    int
+	spinStop   chan struct{}
 	pending    time.Duration
 	input      []rune
 	cursor     int
@@ -312,6 +321,11 @@ func (u *uiState) agentStart() {
 	}
 	u.running = true
 	u.note = ""
+	if u.spinStop == nil {
+		stop := make(chan struct{})
+		u.spinStop = stop
+		go u.spin(stop)
+	}
 	u.mu.Unlock()
 	u.refocus()
 	u.touch()
@@ -320,6 +334,10 @@ func (u *uiState) agentStart() {
 func (u *uiState) agentEnd(took time.Duration) {
 	u.mu.Lock()
 	u.running = false
+	if u.spinStop != nil {
+		close(u.spinStop)
+		u.spinStop = nil
+	}
 	if t := u.currentTurn(); t != nil {
 		if took <= 0 {
 			took = time.Since(u.runStart)
@@ -330,6 +348,60 @@ func (u *uiState) agentEnd(took time.Duration) {
 	u.mu.Unlock()
 	u.refocus()
 	u.touch()
+}
+
+// spin advances the busy glyph while a request is in flight. It stops on its
+// own if the request ends before the channel is closed, so a stale goroutine
+// can never keep redrawing a quiet UI.
+func (u *uiState) spin(stop chan struct{}) {
+	ticker := time.NewTicker(uiSpinnerTick)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+			u.mu.Lock()
+			if !u.running {
+				u.mu.Unlock()
+				return
+			}
+			u.spinner++
+			u.mu.Unlock()
+			u.touch()
+		}
+	}
+}
+
+// awaitingOutput reports a request with nothing yet on screen: no text has
+// streamed and no tool is still running. That is exactly the gap where the
+// transcript would otherwise sit blank, so it gets the busy line.
+func (u *uiState) awaitingOutput() bool {
+	if !u.running {
+		return false
+	}
+	if u.streaming != nil {
+		for _, b := range u.streaming.Blocks {
+			if b.Kind == "text" && strings.TrimSpace(b.Text) != "" {
+				return false
+			}
+		}
+	}
+	for _, st := range u.tools {
+		if !st.Done {
+			return false
+		}
+	}
+	return true
+}
+
+// busyLine draws the "Working…" row, spinner first.
+func (u *uiState) busyLine(width int) string {
+	text := u.theme.Fg("accent", uiSpinner[u.spinner%len(uiSpinner)]+" Working…")
+	if took := time.Since(u.runStart); took >= 2*time.Second {
+		text += u.theme.Fg("dim", " "+formatTook(took))
+	}
+	return truncateLine(u.mark(uiBranch)+text, width)
 }
 
 func (u *uiState) currentTurn() *uiTurn {
@@ -580,7 +652,7 @@ func (u *uiState) handleInput(data string) bool {
 	// Bracketed paste: insert its body as one edit.
 	if strings.HasPrefix(data, "\x1b[200~") && strings.HasSuffix(data, "\x1b[201~") {
 		text := strings.TrimSuffix(strings.TrimPrefix(data, "\x1b[200~"), "\x1b[201~")
-		u.insert(strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", " "), "\n", " "))
+		u.insert(strings.ReplaceAll(text, "\r\n", "\n"))
 		u.touchLocked()
 		return false
 	}
@@ -588,9 +660,9 @@ func (u *uiState) handleInput(data string) bool {
 	// chunk. Insert the text and submit, rather than dropping the chunk as an
 	// unknown key.
 	if !strings.HasPrefix(data, "\x1b") {
-		if len(data) > 1 {
-			if at := strings.LastIndexAny(data, "\r\n"); at >= 0 {
-				if text := data[:at]; text != "" {
+		if n := len(data); n > 1 {
+			if last := data[n-1]; last == '\r' || last == '\n' {
+				if text := strings.TrimSuffix(data[:n-1], "\r"); text != "" {
 					u.insert(text)
 				}
 				u.submitLocked()
@@ -627,6 +699,8 @@ func (u *uiState) handleInput(data string) bool {
 			return true
 		}
 		u.deleteAt()
+	case sdktui.MatchesKey(data, sdktui.Key.Shift(sdktui.Key.Enter)), sdktui.MatchesKey(data, sdktui.Key.Ctrl("j")):
+		u.insert("\n")
 	case sdktui.MatchesKey(data, sdktui.Key.Enter), sdktui.MatchesKey(data, sdktui.Key.Return):
 		u.submitLocked()
 		if u.quit {
@@ -648,20 +722,21 @@ func (u *uiState) handleInput(data string) bool {
 			u.cursor++
 		}
 	case sdktui.MatchesKey(data, sdktui.Key.Home), sdktui.MatchesKey(data, sdktui.Key.Ctrl("a")):
-		u.cursor = 0
+		u.cursor = u.lineStartAt(u.cursor)
 	case sdktui.MatchesKey(data, sdktui.Key.End), sdktui.MatchesKey(data, sdktui.Key.Ctrl("e")):
-		u.cursor = len(u.input)
+		u.cursor = u.lineEndAt(u.cursor)
 	case sdktui.MatchesKey(data, sdktui.Key.Ctrl("u")):
-		u.input = append([]rune{}, u.input[u.cursor:]...)
-		u.cursor = 0
+		start := u.lineStartAt(u.cursor)
+		u.input = append(u.input[:start], u.input[u.cursor:]...)
+		u.cursor = start
 	case sdktui.MatchesKey(data, sdktui.Key.Ctrl("k")):
-		u.input = append(u.input[:u.cursor], u.input[u.cursor:]...)
-		u.input = u.input[:u.cursor]
+		end := u.lineEndAt(u.cursor)
+		u.input = append(u.input[:u.cursor], u.input[end:]...)
 	case sdktui.MatchesKey(data, sdktui.Key.Ctrl("w")):
-		for u.cursor > 0 && u.input[u.cursor-1] == ' ' {
+		for u.cursor > 0 && unicode.IsSpace(u.input[u.cursor-1]) {
 			u.deleteAt()
 		}
-		for u.cursor > 0 && u.input[u.cursor-1] != ' ' {
+		for u.cursor > 0 && !unicode.IsSpace(u.input[u.cursor-1]) {
 			u.deleteAt()
 		}
 	case sdktui.MatchesKey(data, sdktui.Key.PageUp):
@@ -672,13 +747,13 @@ func (u *uiState) handleInput(data string) bool {
 		if len(u.input) == 0 {
 			u.historyPrev()
 		} else {
-			u.scrollUp(1)
+			u.moveCursorVertical(-1)
 		}
 	case sdktui.MatchesKey(data, sdktui.Key.Down):
 		if len(u.input) == 0 {
 			u.historyNext()
 		} else {
-			u.scrollDown(1)
+			u.moveCursorVertical(1)
 		}
 	default:
 		if ch, ok := sdktui.DecodePrintableKey(data); ok {
@@ -697,12 +772,61 @@ func printableChunk(data string) (string, bool) {
 	}
 	var b strings.Builder
 	for _, r := range data {
-		if r < 32 || r == 127 {
+		switch {
+		case r == '\r':
+			continue
+		case r == '\n':
+			b.WriteRune(r)
+		case r < 32 || r == 127:
 			return "", false
+		default:
+			b.WriteRune(r)
 		}
-		b.WriteRune(r)
 	}
 	return b.String(), true
+}
+
+func (u *uiState) lineStartAt(cursor int) int {
+	cursor = min(cursor, len(u.input))
+	for i := cursor; i > 0; i-- {
+		if u.input[i-1] == '\n' {
+			return i
+		}
+	}
+	return 0
+}
+
+func (u *uiState) lineEndAt(cursor int) int {
+	cursor = min(cursor, len(u.input))
+	for i := cursor; i < len(u.input); i++ {
+		if u.input[i] == '\n' {
+			return i
+		}
+	}
+	return len(u.input)
+}
+
+func (u *uiState) moveCursorVertical(delta int) {
+	width := u.width
+	if width <= 0 {
+		width = 80
+	}
+	rows, cur := u.inputRows(width)
+	target := cur + delta
+	if target < 0 || target >= len(rows) {
+		return
+	}
+	col := sdktui.VisibleWidth(string(u.input[rows[cur].start:u.cursor]))
+	off, w := rows[target].start, 0
+	for off < rows[target].end {
+		cw := sdktui.VisibleWidth(string(u.input[off]))
+		if w+cw > col {
+			break
+		}
+		w += cw
+		off++
+	}
+	u.cursor = off
 }
 
 func (u *uiState) insert(text string) {
@@ -846,13 +970,13 @@ func (u *uiState) render(width, height int) []string {
 	}
 	u.width, u.height = width, height
 	lines := u.conversationLines(width)
-	input := u.inputLine(width)
+	input := u.inputLines(width, height)
 	footer := renderFooter(width, u.footer, u.theme)
 	scroll := u.scroll
 	note := u.note
 	running := u.running
 
-	bodyHeight := height - 3
+	bodyHeight := height - 2 - len(input)
 	if bodyHeight < 1 {
 		bodyHeight = 1
 	}
@@ -873,16 +997,15 @@ func (u *uiState) render(width, height int) []string {
 	out = append(out, body...)
 	separator := u.theme.Fg("dim", strings.Repeat("─", width))
 	out = append(out, separator)
-	if note != "" {
+	if note != "" && len(input) > 0 {
 		extra := u.theme.Fg("dim", "  "+note)
 		if running {
 			extra = u.theme.Fg("dim", "  "+note)
 		}
-		out = append(out, truncateLine(input, max(0, width-sdktui.VisibleWidth(extra))))
-		out[len(out)-1] = joinRight(out[len(out)-1], extra, width)
-	} else {
-		out = append(out, input)
+		last := len(input) - 1
+		input[last] = joinRight(truncateLine(input[last], max(0, width-sdktui.VisibleWidth(extra))), extra, width)
 	}
+	out = append(out, input...)
 	out = append(out, footer)
 	for i := range out {
 		out[i] = sdktui.TruncateToWidth(out[i], width, "", false)
@@ -910,46 +1033,78 @@ func truncateLine(line string, width int) string {
 	return sdktui.TruncateToWidth(line, width, "", false)
 }
 
-func (u *uiState) inputLine(width int) string {
-	prefix := uiInputMark
-	// Cells left for the text once the mark is drawn; the cursor takes one.
-	avail := max(1, width-sdktui.VisibleWidth(prefix))
-	beforeAvail := max(0, avail-1)
-	r := []rune(string(u.input))
+// uiInputRow is one visual row of the editor: the rune range it shows. A hard
+// line break is not part of any row.
+type uiInputRow struct {
+	start, end int
+}
+
+// inputRows lays the buffer out at width, splitting on newlines and soft
+// wrapping each logical line. It reports the row that holds the cursor.
+func (u *uiState) inputRows(width int) ([]uiInputRow, int) {
+	avail := max(1, width-sdktui.VisibleWidth(uiInputMark))
+	r := u.input
 	cursor := min(u.cursor, len(r))
-	// Horizontal scroll: with the cursor at the end show the tail, otherwise
-	// keep context on both sides so a long prompt does not lose its beginning
-	// the moment the cursor moves.
-	budget := beforeAvail
-	if cursor < len(r) {
-		budget = beforeAvail / 2
-		after := sdktui.VisibleWidth(string(r[cursor+1:]))
-		if room := beforeAvail - budget - after; room > 0 {
-			budget = min(beforeAvail, budget+room)
+	rows := make([]uiInputRow, 0, 8)
+	start, w := 0, 0
+	for i := 0; i < len(r); i++ {
+		if r[i] == '\n' {
+			rows = append(rows, uiInputRow{start, i})
+			start, w = i+1, 0
+			continue
 		}
+		cw := sdktui.VisibleWidth(string(r[i]))
+		if w+cw > avail && i > start {
+			rows = append(rows, uiInputRow{start, i})
+			start, w = i, 0
+		}
+		w += cw
 	}
-	start := cursor
-	used := 0
-	for start > 0 {
-		w := sdktui.VisibleWidth(string(r[start-1]))
-		if used+w > budget {
+	rows = append(rows, uiInputRow{start, len(r)})
+	cur := len(rows) - 1
+	for i := len(rows) - 1; i >= 0; i-- {
+		if rows[i].start <= cursor {
+			cur = i
 			break
 		}
-		used += w
-		start--
 	}
-	before := string(r[start:cursor])
-	at := " "
-	if cursor < len(r) {
-		at = string(r[cursor])
+	return rows, cur
+}
+
+// inputLines draws the editor. A prompt taller than a few rows scrolls, so the
+// conversation keeps its space; the window follows the cursor.
+func (u *uiState) inputLines(width, height int) []string {
+	prefixW := sdktui.VisibleWidth(uiInputMark)
+	rows, cur := u.inputRows(width)
+	maxRows := max(1, min(len(rows), min(10, max(1, height-3))))
+	first := 0
+	if cur >= maxRows {
+		first = cur - maxRows + 1
 	}
-	after := ""
-	if cursor+1 < len(r) {
-		after = string(r[cursor+1:])
+	if first+maxRows > len(rows) {
+		first = max(0, len(rows)-maxRows)
 	}
-	cursorCell := "\x1b[7m" + at + "\x1b[0m"
-	line := prefix + before + cursorCell + after
-	return truncateLine(line, width)
+	r := u.input
+	lines := make([]string, 0, maxRows)
+	for i := first; i < first+maxRows; i++ {
+		row := rows[i]
+		mark := uiInputMark
+		if i > first {
+			mark = strings.Repeat(" ", prefixW)
+		}
+		if i != cur {
+			lines = append(lines, truncateLine(mark+string(r[row.start:row.end]), width))
+			continue
+		}
+		before := string(r[row.start:min(u.cursor, row.end)])
+		at, after := " ", ""
+		if u.cursor < row.end {
+			at = string(r[u.cursor])
+			after = string(r[u.cursor+1 : row.end])
+		}
+		lines = append(lines, truncateLine(mark+before+"\x1b[7m"+at+"\x1b[0m"+after, width))
+	}
+	return lines
 }
 
 func (u *uiState) conversationLines(width int) []string {
@@ -958,7 +1113,7 @@ func (u *uiState) conversationLines(width int) []string {
 		t := &u.turns[i]
 		if t.HasUser {
 			lines = append(lines, u.markdown(uiUserMark, "   ", t.Prompt, width, false)...)
-			lines = append(lines, uiPipeBlank)
+			lines = append(lines, u.mark(uiPipeBlank))
 		}
 		pending := make([]uiBlock, 0, 4)
 		flush := func() {
@@ -980,7 +1135,7 @@ func (u *uiState) conversationLines(width int) []string {
 					}
 					flush()
 					lines = append(lines, u.markdown(uiBranch, uiPipe, b.Text, width, false)...)
-					lines = append(lines, uiPipeBlank)
+					lines = append(lines, u.mark(uiPipeBlank))
 				case "toolCall":
 					pending = append(pending, b)
 				}
@@ -991,7 +1146,7 @@ func (u *uiState) conversationLines(width int) []string {
 				if b.Kind == "text" && strings.TrimSpace(b.Text) != "" {
 					flush()
 					lines = append(lines, u.markdown(uiBranch, uiPipe, b.Text, width, false)...)
-					lines = append(lines, uiPipeBlank)
+					lines = append(lines, u.mark(uiPipeBlank))
 				} else if b.Kind == "toolCall" {
 					pending = append(pending, b)
 				}
@@ -1010,6 +1165,9 @@ func (u *uiState) conversationLines(width int) []string {
 	// A turn whose only output is tools still gets its summary while it runs.
 	for len(lines) > 0 && lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
+	}
+	if u.awaitingOutput() {
+		lines = append(lines, u.busyLine(width))
 	}
 	if len(lines) > 2000 {
 		lines = lines[len(lines)-2000:]
@@ -1179,10 +1337,25 @@ func (u *uiState) wrap(first, rest, text string, width int, dim bool) []string {
 	return out
 }
 
+// mark paints a structural glyph: the tree's pipes and branches recede into
+// the theme's border tone, while the prompt arrow keeps the accent. Spaces are
+// left unpainted so the frame stays free of useless escapes.
+func (u *uiState) mark(glyph string) string {
+	trimmed := strings.TrimRight(glyph, " ")
+	if strings.TrimSpace(trimmed) == "" {
+		return glyph
+	}
+	role := "borderMuted"
+	if glyph == uiUserMark {
+		role = "accent"
+	}
+	return u.theme.Fg(role, trimmed) + glyph[len(trimmed):]
+}
+
 func (u *uiState) markdownLine(line, mark, rest string, avail int, dim bool) []string {
 	trimmed := strings.TrimSpace(line)
 	if trimmed == "" {
-		return []string{strings.TrimRight(rest, " ")}
+		return []string{u.mark(rest)}
 	}
 	style := func(s string) string { return s }
 	if dim {
@@ -1198,9 +1371,9 @@ func (u *uiState) markdownLine(line, mark, rest string, avail int, dim bool) []s
 	out := make([]string, 0, len(segments))
 	for i, segment := range segments {
 		if i == 0 {
-			out = append(out, mark+segment)
+			out = append(out, u.mark(mark)+segment)
 		} else {
-			out = append(out, rest+segment)
+			out = append(out, u.mark(rest)+segment)
 		}
 	}
 	return out

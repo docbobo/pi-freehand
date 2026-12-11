@@ -42,9 +42,10 @@ pig -ne --approve -e .pig/extensions/freehand -p "Your prompt"
 | `.pig/extensions/freehand/transcript.go` | the editable JSONL transcript, message construction, repair |
 | `.pig/extensions/freehand/bash_tool.go` | FreeHand's `bash`: 120 s default, detached-job hint, middle truncation |
 | `.pig/extensions/freehand/footer.go` | FreeHand's one-line footer: model and effort, busy hint, context bar, cost; the context figure matches the meter and carries `≈` after an edit estimate |
-| `.pig/extensions/freehand/ui.go` | the full-screen FreeHand UI: tree transcript, folded shell runs, turn receipts, input, scrolling and footer |
+| `.pig/extensions/freehand/ui.go` | the full-screen FreeHand UI: tree transcript, folded shell runs, turn receipts, the animated `Working…` line while a request has nothing on screen yet, input, scrolling and footer |
 | `.pig/extensions/freehand/ui_test.go` | tests for command classification, summaries, wrapping, scrolling and transcript loading |
-| `.pig/settings.json` | `defaultTools: ["bash"]`, compaction off |
+| `.pig/settings.json` | `defaultTools: ["bash"]`, compaction off, theme `freehand` |
+| `.pig/themes/freehand.json` | the rig theme: Tokyo Night's hues with brighter ink, a readable dim, and a wider gap between text and accent |
 | `.pig/freehand/config.json` | optional: `bash_timeout_s` (default 120), `tool_output_max_chars` (default 40000) |
 | `scripts/test.sh` | runs the Go tests of every extension that has them against the SDK staged by `pig` |
 | `scripts/sync-extensions.sh` | re-copies `../pig-extensions/{prompt-arrow,tokyo-night,opencode-console}` and `../gc-hooks/.pig/extensions/gc-hooks` into `.pig/extensions/`, then validates both Piglets |
@@ -92,7 +93,8 @@ Keys:
 | Key | Action |
 |---|---|
 | Enter | send the prompt; while a run is going, queue it as a follow-up |
-| Up / Down | input history when the editor is empty, otherwise scroll |
+| Shift+Enter / Ctrl+J | insert a newline; the editor wraps and scrolls past a few rows |
+| Up / Down | input history when the editor is empty, otherwise move between editor lines |
 | PageUp / PageDown | scroll the conversation |
 | Esc | stop the current run, or clear the editor when idle |
 | Ctrl+A / Ctrl+E / Ctrl+U / Ctrl+K / Ctrl+W | editor movement and editing, when the host forwards the key |
@@ -292,6 +294,20 @@ pig -ne --approve -e .pig/extensions/gc-hooks -p "..."
 
 Unlike the JS file it is not managed by `gc hooks install`, so a `gc` upgrade
 cannot overwrite it; port future hook changes by hand.
+
+## The colors
+
+The rig ships its own PiG theme, `.pig/themes/freehand.json`, and
+`.pig/settings.json` selects it. It is Tokyo Night's hue set with the parts the
+FreeHand transcript leans on re-tuned: brighter body ink, a `dim` that clears
+4.5:1 on the background, and an accent that is lighter and more chromatic than
+the body text, so headings and the "working…" line read as a different voice
+rather than a different shade. The tree's pipes and branches are painted with
+`borderMuted` and the prompt arrow with `accent`, so structure recedes and the
+words lead.
+
+To go back to the stock Tokyo Night palette, set `"theme": "tokyo-night"` in
+`.pig/settings.json` (or delete the key), or run with `--theme tokyo-night`.
 
 ## The Piglet, and ignoring global settings
 

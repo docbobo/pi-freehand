@@ -133,6 +133,34 @@ func TestConversationRendersActiveRun(t *testing.T) {
 	}
 }
 
+func TestBusyLineWhileWaiting(t *testing.T) {
+	u := newUIState()
+	u.running = true
+	u.runStart = time.Now()
+	u.turns = []uiTurn{{HasUser: true, Prompt: "list the files"}}
+
+	joined := strings.Join(u.conversationLines(80), "\n")
+	if !strings.Contains(joined, "Working…") {
+		t.Fatalf("waiting request shows no busy line:\n%s", joined)
+	}
+
+	// The first token replaces the busy line: streaming text is its own sign of
+	// life, and two of them would say the same thing twice.
+	u.streaming = &uiMessage{Role: "assistant", Blocks: []uiBlock{{Kind: "text", Text: "Looking"}}}
+	joined = strings.Join(u.conversationLines(80), "\n")
+	if strings.Contains(joined, "Working…") {
+		t.Fatalf("busy line survived the first token:\n%s", joined)
+	}
+
+	// A running tool already explains the wait.
+	u.streaming = nil
+	u.tools["call-9"] = uiToolState{}
+	joined = strings.Join(u.conversationLines(80), "\n")
+	if strings.Contains(joined, "Working…") {
+		t.Fatalf("busy line competes with a running tool:\n%s", joined)
+	}
+}
+
 func TestInputEditing(t *testing.T) {
 	u := newUIState()
 	u.handleInput("a")
@@ -157,31 +185,67 @@ func TestInputEditing(t *testing.T) {
 	}
 }
 
-func TestLongInputKeepsContext(t *testing.T) {
+func TestLongInputWraps(t *testing.T) {
 	u := newUIState()
 	u.input = []rune(strings.Repeat("0123456789", 10))
-	before := func(line string) int {
-		at := strings.Index(line, "\x1b[7m")
-		if at < 0 {
-			t.Fatalf("no cursor in %q", line)
-		}
-		return len([]rune(strings.TrimPrefix(line[:at], uiInputMark)))
-	}
 	u.cursor = 50
-	mid := u.inputLine(60)
-	if got := sdktui.VisibleWidth(mid); got != 60 {
-		t.Fatalf("mid-cursor line uses %d cells, want 60: %q", got, mid)
+	lines := u.inputLines(60, 24)
+	if len(lines) != 2 {
+		t.Fatalf("100-char prompt drew %d rows, want 2", len(lines))
 	}
-	if got := before(mid); got < 20 {
-		t.Fatalf("mid-cursor line shows only %d chars before it: %q", got, mid)
+	for i, line := range lines {
+		if got := sdktui.VisibleWidth(line); i == 0 && got != 60 {
+			t.Fatalf("first row uses %d cells, want 60", got)
+		}
 	}
+	if !strings.Contains(lines[0], "\x1b[7m") {
+		t.Fatalf("cursor row is not the first: %q", lines)
+	}
+	if held := sdktui.VisibleWidth(lines[0]) - sdktui.VisibleWidth(uiInputMark) + sdktui.VisibleWidth(lines[1]) - 3; held != 100 {
+		t.Fatalf("wrapped rows hold %d cells of text, want 100", held)
+	}
+}
+
+func TestMultiLineInput(t *testing.T) {
+	u := newUIState()
+	for _, key := range []string{"a", "\n", "b", "\x1b[200~c\nd\x1b[201~"} {
+		u.handleInput(key)
+	}
+	if got := string(u.input); got != "a\nbc\nd" {
+		t.Fatalf("input = %q, want %q", got, "a\nbc\nd")
+	}
+	u.mu.Lock()
+	u.width = 60
+	lines := u.inputLines(60, 24)
+	u.mu.Unlock()
+	if len(lines) != 3 {
+		t.Fatalf("editor drew %d rows for 3 lines", len(lines))
+	}
+	if strings.Contains(lines[0], "\x1b[7m") || !strings.Contains(lines[2], "\x1b[7m") {
+		t.Fatalf("cursor is not on the last line: %q", lines)
+	}
+	if !strings.HasPrefix(lines[2], "   d") {
+		t.Fatalf("last row = %q", lines[2])
+	}
+}
+
+func TestCursorMovesBetweenLines(t *testing.T) {
+	u := newUIState()
+	u.input = []rune("abcdef\nghij")
 	u.cursor = len(u.input)
-	end := u.inputLine(60)
-	if got := sdktui.VisibleWidth(end); got != 60 {
-		t.Fatalf("end-cursor line uses %d cells, want 60: %q", got, end)
+	u.width = 60
+	u.moveCursorVertical(-1)
+	if u.cursor != 4 {
+		t.Fatalf("up from line 2 col 4 put the cursor at %d, want 4", u.cursor)
 	}
-	if got := before(end); got != 56 {
-		t.Fatalf("end-cursor line shows %d chars before it, want 56", got)
+	u.moveCursorVertical(1)
+	if u.cursor != len(u.input) {
+		t.Fatalf("down put the cursor at %d, want %d", u.cursor, len(u.input))
+	}
+	u.cursor = 0
+	u.handleInput("\x1b[H") // Home
+	if u.cursor != 0 {
+		t.Fatalf("home = %d", u.cursor)
 	}
 }
 
