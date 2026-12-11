@@ -21,7 +21,7 @@ import (
 // microsoft/FreeHand's src/freehand/ui.py.
 const (
 	uiUserMark   = " › "
-	uiUserRest   = "   "
+	uiUserRest   = " │ "
 	uiBranch     = " ├─ "
 	uiPipe       = " │  "
 	uiPipeBlank  = " │"

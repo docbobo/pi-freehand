@@ -452,6 +452,23 @@ func TestLongUserPromptKeepsItsEnds(t *testing.T) {
 	}
 }
 
+func TestWrappedUserPromptContinuesOnThread(t *testing.T) {
+	u := newUIState()
+	lines := u.userLines(strings.Repeat("word ", 20), 40)
+	if len(lines) < 2 {
+		t.Fatalf("prompt did not wrap: %d rows", len(lines))
+	}
+	if got := stripANSI(lines[0]); !strings.HasPrefix(got, uiUserMark) {
+		t.Errorf("first row = %q, want the prompt mark", got)
+	}
+	for i, line := range lines[1:] {
+		got := stripANSI(line)
+		if !strings.HasPrefix(got, uiUserRest) {
+			t.Errorf("row %d = %q, want continuation %q", i+1, got, uiUserRest)
+		}
+	}
+}
+
 func TestFailedCommandShowsItsTail(t *testing.T) {
 	u := newUIState()
 	u.turns = []uiTurn{{
