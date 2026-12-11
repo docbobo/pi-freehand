@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
 	sdktui "github.com/MichaelKinsy/PiG/extensions/sdk/tui"
 )
 
@@ -659,6 +660,39 @@ func TestBracketedPasteBody(t *testing.T) {
 		if body != tc.body || ok != tc.ok {
 			t.Errorf("bracketedPasteBody(%q) = %q, %v; want %q, %v", tc.data, body, ok, tc.body, tc.ok)
 		}
+	}
+}
+
+func TestWheelBurstAccumulatesBeforeScrolling(t *testing.T) {
+	u := newUIState()
+	u.mount = 1
+	c := &overlayComponent{u: u, mount: 1}
+	c.HandleMouse(sdk.MouseEvent{Type: sdk.MouseWheel, WheelDelta: -3})
+	c.HandleMouse(sdk.MouseEvent{Type: sdk.MouseWheel, WheelDelta: -2})
+	if u.scroll != 0 {
+		t.Fatalf("wheel moved the transcript before the burst settled: scroll=%d", u.scroll)
+	}
+	u.mu.Lock()
+	if u.wheelTimer != nil {
+		u.wheelTimer.Stop()
+		u.wheelTimer = nil
+	}
+	u.mu.Unlock()
+	u.flushWheel()
+	if u.scroll != 5 {
+		t.Fatalf("wheel burst scroll=%d, want 5", u.scroll)
+	}
+
+	c.HandleMouse(sdk.MouseEvent{Type: sdk.MouseWheel, WheelDelta: 2})
+	u.mu.Lock()
+	if u.wheelTimer != nil {
+		u.wheelTimer.Stop()
+		u.wheelTimer = nil
+	}
+	u.mu.Unlock()
+	u.flushWheel()
+	if u.scroll != 3 {
+		t.Fatalf("wheel down scroll=%d, want 3", u.scroll)
 	}
 }
 

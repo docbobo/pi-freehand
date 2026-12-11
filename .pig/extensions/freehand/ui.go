@@ -39,6 +39,7 @@ const (
 	uiDockRefresh  = 15 * time.Millisecond
 	uiPasteResume  = 50 * time.Millisecond
 	uiStreamRender = 40 * time.Millisecond
+	uiWheelRender  = 16 * time.Millisecond
 )
 
 var (
@@ -118,6 +119,8 @@ type uiState struct {
 	dockRows      int
 	dockTimer     *time.Timer
 	resumeTimer   *time.Timer
+	wheelTimer    *time.Timer
+	wheelDelta    int
 	hidden        bool // a host dialog owns the screen
 	dialogPending bool // a slash command that opens a selector was submitted
 	mount         uint64
@@ -272,7 +275,7 @@ func (u *uiState) run(s *state) {
 	// input queue is full"), which takes the full-screen UI down with it.
 	// Mount again on a fresh queue rather than leaving the session on PiG's
 	// transcript; the state and the transcript are unchanged.
-	delay := 200 * time.Millisecond
+	delay := 50 * time.Millisecond
 	for {
 		u.mu.Lock()
 		u.mount++
@@ -320,7 +323,7 @@ func (u *uiState) run(s *state) {
 		}
 		if retriableOverlayError(err) {
 			time.Sleep(delay)
-			delay = min(2*time.Second, delay*2)
+			delay = min(time.Second, delay*2)
 			continue
 		}
 		if err != nil {
@@ -336,6 +339,10 @@ func (u *uiState) run(s *state) {
 	if u.resumeTimer != nil {
 		u.resumeTimer.Stop()
 		u.resumeTimer = nil
+	}
+	if u.wheelTimer != nil {
+		u.wheelTimer.Stop()
+		u.wheelTimer = nil
 	}
 	quit := u.quit
 	unsubWidth, unsubInput := u.unsubWidth, u.unsubInput
@@ -417,15 +424,37 @@ func (c *overlayComponent) HandleMouse(event sdk.MouseEvent) (sdk.RemoteComponen
 	if delta == 0 {
 		delta = -1
 	}
+	// A trackpad sends a burst of wheel events, and the host renders the
+	// component after every one. Leave scroll and the frame alone until the
+	// burst settles: each event then hits the cached frame instead of
+	// rebuilding the transcript, so the overlay's 64-message input queue
+	// drains instead of filling and closing the overlay.
 	c.u.mu.Lock()
 	if delta < 0 {
-		c.u.scrollUp(-delta)
+		c.u.wheelDelta += -delta
 	} else {
-		c.u.scrollDown(delta)
+		c.u.wheelDelta -= delta
 	}
-	c.u.touchLocked()
+	if c.u.wheelTimer == nil {
+		c.u.wheelTimer = time.AfterFunc(uiWheelRender, c.u.flushWheel)
+	}
 	c.u.mu.Unlock()
 	return sdk.RemoteComponentResult{}, nil
+}
+
+// flushWheel applies the wheel delta a burst accumulated.
+func (u *uiState) flushWheel() {
+	u.mu.Lock()
+	u.wheelTimer = nil
+	delta := u.wheelDelta
+	u.wheelDelta = 0
+	if delta > 0 {
+		u.scrollUp(delta)
+	} else if delta < 0 {
+		u.scrollDown(-delta)
+	}
+	u.touchLocked()
+	u.mu.Unlock()
 }
 
 func (c *overlayComponent) SetInvalidate(f func()) {
@@ -495,6 +524,10 @@ func (u *uiState) resume() {
 	if u.resumeTimer != nil {
 		u.resumeTimer.Stop()
 		u.resumeTimer = nil
+	}
+	if u.wheelTimer != nil {
+		u.wheelTimer.Stop()
+		u.wheelTimer = nil
 	}
 	u.mu.Unlock()
 	if pending || hidden {
