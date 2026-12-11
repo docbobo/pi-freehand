@@ -51,8 +51,8 @@ pig -ne --approve -e .pig/extensions/freehand -p "Your prompt"
 | `scripts/sync-extensions.sh` | re-copies `../pig-extensions/{prompt-arrow,tokyo-night,opencode-console}` and `../gc-hooks/.pig/extensions/gc-hooks` into `.pig/extensions/`, then validates both Piglets |
 | `freehand.yaml` | the Piglet: prompt, `bash` plus a `codemode` scope entry over it, no discovery, 4 loaded extensions, model `openrouter/deepseek/deepseek-v4.1-flash-1017` |
 | `.pig/extensions/gc-hooks/` | native port of Gas City's `.pi/extensions/gc-hooks.js` |
-| `gc-hooks.yaml` | Piglet that runs only the `gc-hooks` extension |
 | `freehand-gc.yaml` | `freehand` plus the `gc-hooks` extension |
+| `Makefile` | syncs the extensions, then builds, verifies and checksums a signed binary per Piglet: `make` or `make freehand`, `make freehand-gc`, and `make all`; also `make sync`, `make test` and `make clean` |
 | `scripts/build.sh` | syncs the extensions, then builds, verifies and checksums a signed binary for the Piglet named as its first argument (default `freehand`) |
 
 ## How it maps onto Freehand
@@ -243,20 +243,24 @@ the previous `$0.0002` instead of zero.
 
 ## Build a binary
 
-`scripts/build.sh` syncs the sibling extensions, builds a Piglet Binary with the
-extensions fused in, signs it, and verifies it:
+`make` syncs the sibling extensions, builds a Piglet Binary with the extensions
+fused in, signs it, and verifies it:
 
 ```sh
-./scripts/build.sh              # -> ./pig-freehand
-./scripts/build.sh freehand-gc  # -> ./pig-freehand-gc
-./scripts/build.sh gc-hooks     # -> ./pig-gc-hooks
-PIGLET_OUT=/tmp/fh ./scripts/build.sh freehand-gc
-PIG_SOURCE_ROOT=~/src/PiG PIGLET_KEY=~/.pig/freehand.key ./scripts/build.sh freehand
+make                  # -> ./pig-freehand
+make freehand-gc      # -> ./pig-freehand-gc
+make all              # every Piglet
+make PIGLET_OUT=/tmp/fh freehand-gc
+make PIG_SOURCE_ROOT=~/src/PiG PIGLET_KEY=~/.pig/freehand.key freehand
 ```
 
-The first argument names the Piglet (`<name>.yaml` in this folder); it defaults
-to `freehand`, and the output and checksum follow it (`pig-<name>`,
-`pig-<name>.sha256`).
+The target names the Piglet (`<name>.yaml` in this folder); it defaults to
+`freehand`, and the output and checksum follow it (`pig-<name>`,
+`pig-<name>.sha256`). The Makefile also drives the other scripts: `make sync`,
+`make test`, and `make clean`.
+
+`scripts/build.sh` remains available as a one-Piglet shortcut:
+`./scripts/build.sh [freehand|freehand-gc]` (default `freehand`).
 
 A native build compiles against the PiG source, so it needs a checkout of the
 PiG tag this binary reports (`pig version`; currently v0.9.0):
@@ -266,7 +270,7 @@ git clone --depth 1 --branch v0.9.0 https://github.com/MichaelKinsy/PiG /home/ad
 pig piglet keygen ~/.pig/freehand.key
 ```
 
-The script defaults to `/home/admin/src/PiG` and `~/.pig/freehand.key`, and
+The Makefile defaults to `/home/admin/src/PiG` and `~/.pig/freehand.key`, and
 exits with a hint if either is missing. It removes an existing output first,
 because `pig piglet build` refuses to overwrite. `--format script` needs no
 source checkout and writes a launcher that runs this rig's `freehand.yaml` by
@@ -318,10 +322,10 @@ Writes are atomic (temp file plus rename), and the filename uses the same
 `GC_BIN`, `GC_PROVIDER_SESSION_ID(_REQUIRED)` and the 30s timeout match the JS.
 Failures are logged to stderr and never fail the hook.
 
-Run it with the `gc-hooks` Piglet, or alongside anything else with `-e`:
+Run it with the `freehand-gc` Piglet, or alongside anything else with `-e`:
 
 ```sh
-pig --piglet ./gc-hooks.yaml --approve          # hooks only
+pig -ne --approve -e .pig/extensions/gc-hooks   # hooks only
 pig --piglet ./freehand-gc.yaml --approve       # Freehand rig + hooks
 pig -ne --approve -e .pig/extensions/gc-hooks -p "..."
 ```

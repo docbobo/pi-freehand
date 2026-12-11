@@ -677,3 +677,13 @@ func TestSlashDialogCommandsAreRecognized(t *testing.T) {
 		}
 	}
 }
+
+func TestHistoricalEditNotesAreNotReplayed(t *testing.T) {
+	u := newUIState()
+	u.replaceFromLines([]string{`{"role":"custom","customType":"freehand-note","content":"[harness] loaded your edited transcript (0 -> 10 lines)."}`})
+	for _, turn := range u.turns {
+		if turn.Note != "" {
+			t.Fatalf("historical edit note was replayed: %q", turn.Note)
+		}
+	}
+}

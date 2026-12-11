@@ -197,6 +197,21 @@ func (s *state) startUI(ctx sdk.Context) {
 				u.mu.Unlock()
 				u.setHidden(true)
 			}
+		case sdktui.MatchesKey(data, sdktui.Key.Escape):
+			// Escape on an idle, empty editor opens the session tree in some
+			// bindings. Hide for it; if it only cleared input, the next key
+			// brings the overlay back.
+			u.mu.Lock()
+			idle := !u.running
+			u.mu.Unlock()
+			if idle {
+				if text, err := u.ctx.GetEditorText(); err == nil && strings.TrimSpace(text) == "" {
+					u.mu.Lock()
+					u.dialogPending = true
+					u.mu.Unlock()
+					u.setHidden(true)
+				}
+			}
 		case sdktui.MatchesKey(data, sdktui.Key.Ctrl("o")):
 			u.mu.Lock()
 			u.expanded = !u.expanded
@@ -791,7 +806,13 @@ func (u *uiState) replaceFromLines(lines []string) {
 					pending += seconds
 				}
 			case noteType:
-				u.addNoteLocked(stringValue(entry["content"]))
+				// Transcript-edit notes are replayed from the file. Historical
+				// ones carry counts from older builds ("0 -> N lines") and
+				// would repeat a misleading edit on every restart; the live
+				// note for this session is added when the file is adopted.
+				if !strings.HasPrefix(stringValue(entry["content"]), "[harness] loaded your edited transcript") {
+					u.addNoteLocked(stringValue(entry["content"]))
+				}
 			}
 		}
 	}
