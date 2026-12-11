@@ -2,7 +2,7 @@
 // Day) from folke/tokyonight.nvim as PiG theme resources.
 //
 // A PiG extension cannot register a theme at runtime, so the extension embeds
-// the JSON files, copies them into <config root>/agent/themes, and exposes a
+// the JSON files, copies them into the agent directory's themes, and exposes a
 // /tokyo-night command that installs and applies a variant. Once the files are
 // installed they are ordinary PiG themes and can also be selected from
 // /settings.
@@ -46,8 +46,14 @@ type installReport struct {
 	Preserved []string
 }
 
-// themesDir is the directory PiG loads custom themes from.
+// themesDir is the directory PiG loads custom themes from. It is the host's
+// agent directory, which --agent-dir and PIG_CODING_AGENT_DIR can move away
+// from <config home>/agent; ConfigHome alone would write the themes where PiG
+// never looks.
 func themesDir(ctx sdk.Context) (string, error) {
+	if dir, err := sdk.AgentDir(); err == nil && dir != "" {
+		return filepath.Join(dir, "themes"), nil
+	}
 	root, err := ctx.ConfigHome()
 	if err != nil {
 		return "", err
