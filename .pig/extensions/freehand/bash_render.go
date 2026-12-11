@@ -253,20 +253,25 @@ func (b *bashRun) callLines(theme sdk.UITheme, width, pad int, id, command strin
 	b.mu.Lock()
 	call := b.byID[id]
 	b.mu.Unlock()
+	done := false
 	if call != nil {
 		command = call.command
-		if call.done && !expanded {
-			return nil
-		}
+		done = call.done
 	}
 	if command == "" {
 		return nil
 	}
+	// A finished command stays as one dim line, so the run is scannable
+	// without Ctrl+O; the output only comes back in the expanded view.
+	token := "accent"
+	if done && !expanded {
+		token = "dim"
+	}
 	line := ""
 	if highlighted := b.highlighted("cmd:"+id, theme.Name, command, "bash"); len(highlighted) > 0 {
-		line = theme.Fg("accent", "$ ") + highlighted[0]
+		line = theme.Fg(token, "$ ") + highlighted[0]
 	} else {
-		line = theme.Fg("accent", "$ ") + strings.TrimSpace(strings.SplitN(command, "\n", 2)[0])
+		line = theme.Fg(token, "$ ") + strings.TrimSpace(strings.SplitN(command, "\n", 2)[0])
 	}
 	return []string{padding(pad) + sdktui.TruncateToWidth(line, max(1, width-pad), "", false)}
 }

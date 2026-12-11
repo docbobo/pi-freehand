@@ -66,8 +66,8 @@ func TestBashRenderCollapsesFinishedCalls(t *testing.T) {
 		t.Fatalf("running call = %v", lines)
 	}
 	b.end("a", false)
-	if lines := b.callLines(sdk.UITheme{}, 80, 0, "a", "rg foo", false); len(lines) != 0 {
-		t.Fatalf("finished collapsed call drew %v", lines)
+	if lines := b.callLines(sdk.UITheme{}, 80, 0, "a", "rg foo", false); len(lines) != 1 || !strings.Contains(lines[0], "rg foo") {
+		t.Fatalf("finished collapsed call = %v, want one command line", lines)
 	}
 	if lines := b.callLines(sdk.UITheme{}, 80, 0, "a", "rg foo", true); len(lines) != 1 {
 		t.Fatalf("expanded call = %v", lines)
