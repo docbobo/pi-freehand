@@ -707,10 +707,16 @@ func TestResumeClearsASelector(t *testing.T) {
 		t.Fatalf("navigation resume kept scroll=%d", u.scroll)
 	}
 
-	u.hidden, u.dialogPending = true, true
+	u.hidden, u.dialogPending, u.hideForExtension = true, true, true
 	u.finishResume()
-	if u.hidden || u.dialogPending {
-		t.Fatalf("paste resume left hidden=%v pending=%v", u.hidden, u.dialogPending)
+	if u.hidden || u.dialogPending || u.hideForExtension {
+		t.Fatalf("paste resume left hidden=%v pending=%v extension=%v", u.hidden, u.dialogPending, u.hideForExtension)
+	}
+
+	u.hidden, u.dialogPending, u.hideForExtension = true, true, true
+	u.resume()
+	if u.hideForExtension {
+		t.Fatal("resume kept the extension dialog flag")
 	}
 }
 
@@ -749,6 +755,21 @@ func TestOtherHarnessNotesDoNotClaimAnEdit(t *testing.T) {
 	}
 	if strings.Contains(lines, "edited its own context") {
 		t.Fatalf("generic note is labelled as a context edit:\n%s", lines)
+	}
+}
+
+func TestExtensionCommandsReserveTheScreen(t *testing.T) {
+	u := newUIState()
+	u.extensionCommands = map[string]bool{"/tokyo-night": true}
+	for _, text := range []string{"/tokyo-night", "/tokyo", " /TOKYO-NIGHT "} {
+		if !u.opensExtensionDialog(text) {
+			t.Errorf("%q was not recognized as an extension dialog", text)
+		}
+	}
+	for _, text := range []string{"", "/tokyo-night list", "/thinking", "/z", "/"} {
+		if u.opensExtensionDialog(text) {
+			t.Errorf("%q was mistaken for an extension dialog", text)
+		}
 	}
 }
 

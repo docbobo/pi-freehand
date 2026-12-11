@@ -86,45 +86,48 @@ type uiToolState struct {
 }
 
 type uiState struct {
-	mu            sync.Mutex
-	ctx           sdk.Context
-	theme         sdk.UITheme
-	turns         []uiTurn
-	tools         map[string]uiToolState
-	streaming     *uiMessage
-	running       bool
-	runStart      time.Time
-	phase         string // thinking, writing or tool, as FreeHand's activity line names it
-	activeTool    string
-	expanded      bool // ctrl+o: every shell command, with its output
-	flash         string
-	flashUntil    time.Time
-	spinStop      chan struct{}
-	pending       time.Duration
-	input         []rune
-	cursor        int
-	scroll        int
-	history       []string
-	histIndex     int
-	quitArmed     time.Time
-	quit          bool
-	closed        bool
-	invalidate    func()
-	handle        *sdk.OverlayHandle
-	lastStream    time.Time
-	unsubWidth    func()
-	unsubInput    func()
-	width         int
-	height        int
-	dockRows      int
-	dockTimer     *time.Timer
-	resumeTimer   *time.Timer
-	wheelTimer    *time.Timer
-	wheelDelta    int
-	hidden        bool // a host dialog owns the screen
-	dialogPending bool // a slash command that opens a selector was submitted
-	mount         uint64
-	note          string
+	mu                sync.Mutex
+	ctx               sdk.Context
+	theme             sdk.UITheme
+	turns             []uiTurn
+	tools             map[string]uiToolState
+	streaming         *uiMessage
+	running           bool
+	runStart          time.Time
+	phase             string // thinking, writing or tool, as FreeHand's activity line names it
+	activeTool        string
+	expanded          bool // ctrl+o: every shell command, with its output
+	flash             string
+	flashUntil        time.Time
+	spinStop          chan struct{}
+	pending           time.Duration
+	input             []rune
+	cursor            int
+	scroll            int
+	history           []string
+	histIndex         int
+	quitArmed         time.Time
+	quit              bool
+	closed            bool
+	invalidate        func()
+	handle            *sdk.OverlayHandle
+	lastStream        time.Time
+	unsubWidth        func()
+	unsubInput        func()
+	unsubTheme        func()
+	width             int
+	height            int
+	dockRows          int
+	dockTimer         *time.Timer
+	resumeTimer       *time.Timer
+	wheelTimer        *time.Timer
+	wheelDelta        int
+	extensionCommands map[string]bool
+	hideForExtension  bool
+	hidden            bool // a host dialog owns the screen
+	dialogPending     bool // a slash command that opens a selector was submitted
+	mount             uint64
+	note              string
 	// Render runs again for every host invalidation, including resizes and
 	// theme changes. Keep the last frame so a quiet overlay costs a slice copy,
 	// not a rebuild of the whole conversation.
@@ -153,6 +156,7 @@ func (s *state) startUI(ctx sdk.Context) {
 		return
 	}
 	u.ctx = ctx
+	u.loadExtensionCommands(ctx)
 	u.theme = ctx.UITheme()
 	u.width = ctx.Width()
 	u.height = ctx.Height()
@@ -216,11 +220,16 @@ func (s *state) startUI(ctx sdk.Context) {
 			// A native selector (/thinking, /model, …) is drawn in the editor
 			// slot, under this overlay, and reports no ui_prompt events. Hide
 			// for it now; the next chunk reaching this listener means it closed.
-			if text, err := u.ctx.GetEditorText(); err == nil && slashOpensDialog(text) {
-				u.mu.Lock()
-				u.dialogPending = true
-				u.mu.Unlock()
-				u.setHidden(true)
+			if text, err := u.ctx.GetEditorText(); err == nil {
+				native := slashOpensDialog(text)
+				extension := !native && u.opensExtensionDialog(text)
+				if native || extension {
+					u.mu.Lock()
+					u.dialogPending = true
+					u.hideForExtension = extension
+					u.mu.Unlock()
+					u.setHidden(true)
+				}
 			}
 		case sdktui.MatchesKey(data, sdktui.Key.Escape):
 			// Escape on an idle, empty editor opens the session tree in some
@@ -271,6 +280,27 @@ func (s *state) startUI(ctx sdk.Context) {
 	} else {
 		u.mu.Lock()
 		u.unsubInput = unsub
+		u.mu.Unlock()
+	}
+	if unsub, err := ctx.OnThemeChange(func(_ sdk.Context, theme sdk.UITheme) {
+		u.mu.Lock()
+		u.theme = theme
+		resume := u.hideForExtension
+		u.mu.Unlock()
+		if resume {
+			// A theme selector changed the theme; it has closed, so bring
+			// the overlay back with the new palette.
+			u.resume()
+		} else {
+			u.touch()
+		}
+	}); err != nil {
+		u.mu.Lock()
+		u.note = "theme: " + err.Error()
+		u.mu.Unlock()
+	} else {
+		u.mu.Lock()
+		u.unsubTheme = unsub
 		u.mu.Unlock()
 	}
 	u.scheduleDockRefresh()
@@ -352,14 +382,17 @@ func (u *uiState) run(s *state) {
 		u.wheelTimer = nil
 	}
 	quit := u.quit
-	unsubWidth, unsubInput := u.unsubWidth, u.unsubInput
-	u.unsubWidth, u.unsubInput = nil, nil
+	unsubWidth, unsubInput, unsubTheme := u.unsubWidth, u.unsubInput, u.unsubTheme
+	u.unsubWidth, u.unsubInput, u.unsubTheme = nil, nil, nil
 	u.mu.Unlock()
 	if unsubInput != nil {
 		unsubInput()
 	}
 	if unsubWidth != nil {
 		unsubWidth()
+	}
+	if unsubTheme != nil {
+		unsubTheme()
 	}
 	if quit {
 		u.ctx.Shutdown()
@@ -504,6 +537,7 @@ func (u *uiState) finishResume() {
 	u.resumeTimer = nil
 	pending := u.dialogPending
 	u.dialogPending = false
+	u.hideForExtension = false
 	u.mu.Unlock()
 	if pending {
 		u.setHidden(false)
@@ -528,6 +562,7 @@ func (u *uiState) resume() {
 	pending := u.dialogPending
 	hidden := u.hidden
 	u.dialogPending = false
+	u.hideForExtension = false
 	if u.resumeTimer != nil {
 		u.resumeTimer.Stop()
 		u.resumeTimer = nil
@@ -2691,6 +2726,53 @@ func slashOpensDialog(text string) bool {
 	}
 	for name := range dialogCommands {
 		if strings.HasPrefix(name, command) {
+			return true
+		}
+	}
+	return false
+}
+
+// loadExtensionCommands records the slash commands other extensions
+// registered. An extension command can open a selector through ctx.Select,
+// which reports no ui_prompt events to this extension, so the overlay has to
+// step aside for it on submission like a native selector.
+func (u *uiState) loadExtensionCommands(ctx sdk.Context) {
+	commands, err := ctx.GetCommands()
+	if err != nil {
+		return
+	}
+	set := map[string]bool{}
+	for _, command := range commands {
+		if command.Source != "extension" {
+			continue
+		}
+		name := strings.ToLower(strings.TrimPrefix(command.Name, "/"))
+		if name != "" {
+			set["/"+name] = true
+		}
+	}
+	u.mu.Lock()
+	u.extensionCommands = set
+	u.mu.Unlock()
+}
+
+// opensExtensionDialog reports a bare extension command that may open a
+// selector. A command with arguments is a subcommand (such as
+// "tokyo-night list") and is left to print its result.
+func (u *uiState) opensExtensionDialog(text string) bool {
+	fields := strings.Fields(strings.TrimSpace(text))
+	if len(fields) != 1 {
+		return false
+	}
+	command := strings.ToLower(fields[0])
+	if len(command) < 2 || !strings.HasPrefix(command, "/") {
+		return false
+	}
+	u.mu.Lock()
+	commands := u.extensionCommands
+	u.mu.Unlock()
+	for name := range commands {
+		if name == command || strings.HasPrefix(name, command) {
 			return true
 		}
 	}
