@@ -316,7 +316,11 @@ pig piglet pull github:docbobo/pi-freehand@0.1.0
 ```
 
 `pull` prints the installed Binary's path on its `binary:` line. The repository
-is private, so a consumer needs GitHub access to that release.
+is private, and `pig piglet pull` fetches anonymously, so it cannot use GitHub
+credentials: the pull above needs the repository to be public, or an
+authenticated HTTPS mirror of the release assets. Until then, download an asset
+with `gh release download v0.1.0 -R docbobo/pi-freehand` and check it with
+`pig piglet verify`.
 
 ## gc-hooks
 
