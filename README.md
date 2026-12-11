@@ -308,19 +308,19 @@ PIG_SOURCE_ROOT=/home/admin/src/PiG pig piglet publish ./freehand-gc.yaml \
   --to github --repo docbobo/pi-freehand --sign-key ~/.pig/freehand.key
 ```
 
-Install it:
+Install it on another machine with PiG 0.9.0:
 
 ```sh
+curl -fsSLO https://raw.githubusercontent.com/docbobo/pi-freehand/v0.1.0/freehand-signing-key.pub
 pig piglet trust add ./freehand-signing-key.pub
 pig piglet pull github:docbobo/pi-freehand@0.1.0
 ```
 
-`pull` prints the installed Binary's path on its `binary:` line. The repository
-is private, and `pig piglet pull` fetches anonymously, so it cannot use GitHub
-credentials: the pull above needs the repository to be public, or an
-authenticated HTTPS mirror of the release assets. Until then, download an asset
-with `gh release download v0.1.0 -R docbobo/pi-freehand` and check it with
-`pig piglet verify`.
+`pull` selects the host's target; pass `--target linux/amd64` or
+`--target darwin/arm64` for another one. It prints the installed Binary's path
+on its `binary:` line, and that file is what you run — `pig --piglet` does not
+launch a pulled Binary. `pig piglet update freehand-gc` moves to a later
+release.
 
 ## gc-hooks
 
