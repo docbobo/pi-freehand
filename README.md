@@ -102,7 +102,8 @@ it did.
 
 While a request is in flight the thread's live end says what the model is doing
 (`● Thinking…`, `● Writing…` or `● Running…`), how long the turn has taken and
-`esc to interrupt`. Under it sits the command under way with its own clock, as
+`esc to interrupt`. The dot breathes between dim and accent on a 2.6 s cycle,
+and a band of light sweeps along the doing word about nine letters a second. Under it sits the command under way with its own clock, as
 in FreeHand's input area; while there is no command yet the row stays blank, so
 the label does not move up and down between thinking and running. The old braille `Working…` placeholder is gone; this
 is FreeHand's activity line, hung off the thread by a `┆` connector and moved
@@ -225,7 +226,8 @@ and `/tree` and `/fork` still work on PiG's log.
   and end of a prompt over 12 lines, renders a whole `<system-reminder>` message as a dim
   note rather than a prompt, and shows a failed command with its status and output
 - a harness transcript-edit note renders as a `◆` context-edit line, not the raw harness text
-- the activity line names thinking, writing and running, with the turn's clock and
+- the activity line breathes its dot and sweeps a light band along thinking, writing and
+  running, with the turn's clock and
   `esc to interrupt`; the command under way sits below it with its own clock, and its row
   is reserved while empty so the label does not jump
 - a full overlay input queue remounts the UI on a fresh queue rather than leaving the session

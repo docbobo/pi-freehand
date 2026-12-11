@@ -3,6 +3,7 @@ package freehand
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"regexp"
 	"strconv"
@@ -34,7 +35,7 @@ const (
 )
 
 const (
-	uiClockTick    = 500 * time.Millisecond
+	uiClockTick    = 150 * time.Millisecond
 	uiDockRefresh  = 15 * time.Millisecond
 	uiStreamRender = 40 * time.Millisecond
 )
@@ -527,8 +528,17 @@ func (u *uiState) activityLines(width int) []string {
 	if !u.running {
 		return nil
 	}
-	head := u.theme.Fg("accent", " ● ") + u.theme.Fg("accent", u.doing()+"…")
-	trail := "  " + formatTook(time.Since(u.runStart))
+	elapsed := time.Since(u.runStart)
+	// FreeHand's dot breathes between the dim and accent colours on a 2.6 s
+	// cycle, and a band of light sweeps along the doing word at about nine
+	// letters a second.
+	pulse := 0.5 + 0.5*math.Sin(elapsed.Seconds()*2*math.Pi/2.6)
+	dotRole := "dim"
+	if pulse >= 0.5 {
+		dotRole = "accent"
+	}
+	head := u.theme.Fg(dotRole, " ● ") + u.shimmer(u.doing()+"…", elapsed)
+	trail := "  " + formatTook(elapsed)
 	if tail := " · esc to interrupt"; sdktui.VisibleWidth(head)+len(trail)+len(tail)+1 <= width {
 		trail += tail
 	}
@@ -545,6 +555,29 @@ func (u *uiState) activityLines(width int) []string {
 			truncateLine(cleanText(first), room) + u.theme.Fg("dim", clock)
 	}
 	return append(lines, command)
+}
+
+// shimmer lights a moving band of the doing word, the way FreeHand's activity
+// line does: a highlight about nine letters a second, at least three seconds a
+// pass. The theme exposes named colours, so the band is accent against dim
+// rather than upstream's continuous grey-to-white gradient.
+func (u *uiState) shimmer(text string, elapsed time.Duration) string {
+	runes := []rune(text)
+	if len(runes) == 0 {
+		return ""
+	}
+	period := math.Max(3.0, float64(len(runes)+8)/9.0)
+	centre := math.Mod(elapsed.Seconds(), period)/period*float64(len(runes)+8) - 4
+	var out strings.Builder
+	for i, r := range runes {
+		lit := math.Max(0, 1-math.Abs(float64(i)-centre)/5)
+		role := "dim"
+		if lit > 0.45 {
+			role = "accent"
+		}
+		out.WriteString(u.theme.Fg(role, string(r)))
+	}
+	return out.String()
 }
 
 // flashLines show the confirmation of a key that changed the view for a
