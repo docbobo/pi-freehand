@@ -380,10 +380,11 @@ func (b *bashRun) resultLines(theme sdk.UITheme, width, pad int, id, command, la
 	// The turn closes with a dim elbow, a green tick and, when anything
 	// failed, the failed count in the error color.
 	mark := padding(pad) + theme.Fg("dim", bashElbow) + " " + theme.Fg("success", "\u2713") + " "
+	styled := theme.Fg("dim", text)
 	if idx := strings.LastIndex(text, " \u00b7 "); idx >= 0 && strings.HasSuffix(text, " failed") {
-		text = text[:idx] + theme.Fg("dim", " \u00b7 ") + theme.Fg("error", text[idx+3:])
+		styled = theme.Fg("dim", text[:idx]+" \u00b7 ") + theme.Fg("error", text[idx+3:])
 	}
-	lines := sdktui.WrapTextWithAnsi(text, max(1, width-sdktui.VisibleWidth(mark)))
+	lines := sdktui.WrapTextWithAnsi(styled, max(1, width-sdktui.VisibleWidth(mark)))
 	for i, line := range lines {
 		if i == 0 {
 			out = append(out, mark+line)

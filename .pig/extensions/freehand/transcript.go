@@ -73,6 +73,7 @@ type state struct {
 	lastContextTokens *float64
 	contextEst        *float64
 	bash              *bashRun
+	work              *workingLine
 	// arrow is the accent-colored "› " the prompt card starts with, captured
 	// from the theme the footer last saw.
 	arrow atomic.Value

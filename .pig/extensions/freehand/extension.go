@@ -44,7 +44,7 @@ func (s *state) promptArrow(markdown string, _ sdk.MarkdownTransformContext) str
 //   - compaction disabled in .pig/settings.json, last-resort summarize kept
 func Extension() *sdk.Extension {
 	e := sdk.New(extensionName)
-	s := &state{bash: newBashRun()}
+	s := &state{bash: newBashRun(), work: newWorkingLine()}
 	e.RegisterTool(bashToolDefinition())
 	s.bash.install(e)
 	e.MarkdownTransformer(s.promptArrow, sdk.MarkdownTransformerOptions{MessageTypes: []string{"user"}})
@@ -55,6 +55,8 @@ func Extension() *sdk.Extension {
 		// opaque, and Ctrl+T hides the rest) then leaves no label row and no
 		// spacer between the blocks around it. Live thinking still draws.
 		_ = ctx.OwnThinkingRuns(true)
+		// The FreeHand line above the editor replaces PiG's border spinner.
+		ctx.SetWorkingVisible(false)
 		s.reset()
 		s.bash.seedTranscript(transcriptPath(ctx))
 		s.seedTotals(ctx)
@@ -65,11 +67,28 @@ func Extension() *sdk.Extension {
 
 	e.OnEvent(sdk.EventAgentStart, func(ctx sdk.Context, _ map[string]any) (any, error) {
 		s.installFooter(ctx)
+		s.work.start(ctx)
 		return nil, nil
 	})
 
 	e.OnEvent(sdk.EventAgentEnd, func(ctx sdk.Context, _ map[string]any) (any, error) {
 		s.installFooter(ctx)
+		s.work.finish(ctx)
+		return nil, nil
+	})
+
+	e.OnEvent(sdk.EventMessageUpdate, func(_ sdk.Context, data map[string]any) (any, error) {
+		s.work.delta(data)
+		return nil, nil
+	})
+
+	e.OnEvent(sdk.EventToolExecutionStart, func(_ sdk.Context, _ map[string]any) (any, error) {
+		s.work.toolStart()
+		return nil, nil
+	})
+
+	e.OnEvent(sdk.EventToolExecutionEnd, func(_ sdk.Context, _ map[string]any) (any, error) {
+		s.work.toolEnd()
 		return nil, nil
 	})
 
