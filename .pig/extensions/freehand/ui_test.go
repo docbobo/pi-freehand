@@ -1037,13 +1037,12 @@ func TestRenderTakesTheHostsDockHeight(t *testing.T) {
 		HasUser:  true,
 		Messages: []uiMessage{{Role: "assistant", Blocks: []uiBlock{{Kind: "text", Text: strings.Repeat("line\n", 100)}}}},
 	}}
-	u.liveDock = func() (int, error) { return 9, nil }
+	if !u.setDockRows(9) {
+		t.Fatal("a 9-row dock was not stored")
+	}
 	c := &overlayComponent{u: u, mount: 1}
 	if got := len(c.Render(80)); got != 20-9 {
 		t.Fatalf("frame = %d rows, want %d for a 9-row dock", got, 20-9)
-	}
-	if u.dockRows != 9 || !u.dockFromHost {
-		t.Fatalf("dockRows=%d fromHost=%v, want 9 and true", u.dockRows, u.dockFromHost)
 	}
 	if u.measureDock(80) {
 		t.Fatal("the estimate overrode the host's dock")
@@ -1051,6 +1050,20 @@ func TestRenderTakesTheHostsDockHeight(t *testing.T) {
 	if u.dockRows != 9 {
 		t.Fatalf("estimate changed the host dock to %d", u.dockRows)
 	}
+}
+
+// Render runs while the host is blocked waiting for the frame, so a host call
+// from it would wait for a loop that waits for Render. The dock must come from
+// the poller, never from inside Render.
+func TestRenderDoesNotCallTheHost(t *testing.T) {
+	u := newUIState()
+	u.mount = 1
+	u.width, u.height = 80, 20
+	u.liveDock = func() (int, error) {
+		panic("host call from Render")
+	}
+	c := &overlayComponent{u: u, mount: 1}
+	c.Render(80)
 }
 
 func TestRenderKeepsTheEstimateWithoutAHostDock(t *testing.T) {

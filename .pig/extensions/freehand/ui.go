@@ -166,6 +166,7 @@ func (s *state) startUI(ctx sdk.Context) {
 	u.height = ctx.Height()
 	u.liveHeight = ctx.Height
 	u.liveDock = ctx.DockHeight
+	u.refreshLiveDock()
 	u.loadTranscript(transcriptPath(ctx))
 	unsub, err := ctx.OnWidthChange(func(c sdk.Context, _ int) {
 		u.setSize(c)
@@ -371,7 +372,9 @@ func (c *overlayComponent) Render(width int) []string {
 		return nil
 	}
 	u := c.u
-	u.refreshLiveGeometry()
+	// The height is local SDK state, safe to read here. The dock needs a host
+	// call, which renders must not make: the host waits for this frame.
+	u.refreshLiveHeight()
 	u.mu.Lock()
 	if u.frameGen == u.gen && u.frameW == width && u.frameH == u.height && u.frameScroll == u.scroll {
 		out := append([]string(nil), u.frame...)
@@ -398,23 +401,28 @@ func (c *overlayComponent) Render(width int) []string {
 	return out
 }
 
-// refreshLiveGeometry takes the terminal height and the dock height on each
-// render. The SDK records height changes without notifying extensions, so no
-// handler would draw a height-only resize, and the dock grows under a selector
-// or a wrapped prompt without the overlay hearing about it.
-func (u *uiState) refreshLiveGeometry() bool {
-	changed := false
-	if u.liveHeight != nil {
-		if h := heightOf(u.liveHeight); h > 0 && u.setLiveHeight(h) {
-			changed = true
-		}
+// refreshLiveHeight takes the local terminal height. The SDK records height
+// changes without notifying extensions, so only a read on each render draws a
+// height-only resize.
+func (u *uiState) refreshLiveHeight() bool {
+	if u.liveHeight == nil {
+		return false
 	}
-	if u.liveDock != nil {
-		if rows, ok := dockHeightOf(u.liveDock); ok && u.setDockRows(rows) {
-			changed = true
-		}
+	if h := heightOf(u.liveHeight); h > 0 {
+		return u.setLiveHeight(h)
 	}
-	return changed
+	return false
+}
+
+// refreshLiveDock asks the host for its dock height. It is a host call, so
+// only the poller and the start-up path run it, never Render: the host waits
+// for a frame while Render runs, and the call would wait for the host.
+func (u *uiState) refreshLiveDock() bool {
+	if u.liveDock == nil {
+		return false
+	}
+	rows, ok := dockHeightOf(u.liveDock)
+	return ok && u.setDockRows(rows)
 }
 
 // dockHeightOf reads the host's dock height without letting a stale context,
@@ -435,12 +443,7 @@ func (u *uiState) setDockRows(rows int) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.dockFromHost = true
-	if rows == u.dockRows {
-		return false
-	}
-	u.dockRows = rows
-	u.gen++
-	return true
+	return u.setGeometryLocked(&u.dockRows, rows)
 }
 
 // heightOf reads the host height without letting a stale context, such as one
@@ -455,10 +458,16 @@ func heightOf(read func() int) (h int) {
 func (u *uiState) setLiveHeight(h int) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if h == u.height {
+	return u.setGeometryLocked(&u.height, h)
+}
+
+// setGeometryLocked stores one measured dimension and invalidates the frame
+// when it changed. Caller holds u.mu.
+func (u *uiState) setGeometryLocked(field *int, value int) bool {
+	if *field == value {
 		return false
 	}
-	u.height = h
+	*field = value
 	u.gen++
 	return true
 }
@@ -486,7 +495,11 @@ func (u *uiState) sizeStep() bool {
 	if quit || read == nil {
 		return false
 	}
-	if u.refreshLiveGeometry() {
+	// Both are polled even when the first reports a change, or a dock move
+	// riding along with a resize waits another tick.
+	heightChanged := u.refreshLiveHeight()
+	dockChanged := u.refreshLiveDock()
+	if heightChanged || dockChanged {
 		u.touch()
 	}
 	return true
