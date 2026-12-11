@@ -643,6 +643,59 @@ func TestCompletionRowsAreReserved(t *testing.T) {
 	}
 }
 
+func TestBracketedPasteBody(t *testing.T) {
+	cases := []struct {
+		data string
+		body string
+		ok   bool
+	}{
+		{"\x1b[200~line one\rline two\x1b[201~", "line one\rline two", true},
+		{"\x1b[200~\x1b[201~", "", true},
+		{"a", "", false},
+		{"\x1b[200~unterminated", "", false},
+	}
+	for _, tc := range cases {
+		body, ok := bracketedPasteBody(tc.data)
+		if body != tc.body || ok != tc.ok {
+			t.Errorf("bracketedPasteBody(%q) = %q, %v; want %q, %v", tc.data, body, ok, tc.body, tc.ok)
+		}
+	}
+}
+
+func TestResumeClearsASelector(t *testing.T) {
+	u := newUIState()
+	u.hidden, u.dialogPending, u.scroll = true, true, 7
+	u.resumeNavigated()
+	if u.hidden || u.dialogPending {
+		t.Fatalf("navigation resume left hidden=%v pending=%v", u.hidden, u.dialogPending)
+	}
+	if u.scroll != 0 {
+		t.Fatalf("navigation resume kept scroll=%d", u.scroll)
+	}
+
+	u.hidden, u.dialogPending = true, true
+	u.finishResume()
+	if u.hidden || u.dialogPending {
+		t.Fatalf("paste resume left hidden=%v pending=%v", u.hidden, u.dialogPending)
+	}
+}
+
+func TestPasteReservesTheEditorsRows(t *testing.T) {
+	// Three pasted lines into an empty editor: three content rows and the
+	// dock's borders and footer.
+	if got := pasteDockRows("", "line one\rline two\rline three", 100, 30); got != 6 {
+		t.Errorf("three-line paste rows = %d, want 6", got)
+	}
+	// Appending keeps the line count of a paste inserted at the cursor.
+	if got := pasteDockRows("hello", "one\ntwo", 100, 30); got != 5 {
+		t.Errorf("paste after text rows = %d, want 5", got)
+	}
+	// A block taller than the editor's window is capped like the editor.
+	if got := pasteDockRows("", strings.Repeat("x", 100*20), 100, 30); got != 12 {
+		t.Errorf("long paste rows = %d, want the 9-row window plus the dock", got)
+	}
+}
+
 func TestCommandDetailShowsItsTimeout(t *testing.T) {
 	u := newUIState()
 	call := uiBlock{Kind: "toolCall", ID: "t", Name: "bash", Args: map[string]any{"command": "sleep 60", "timeout_s": 30}}
@@ -687,3 +740,4 @@ func TestHistoricalEditNotesAreNotReplayed(t *testing.T) {
 		}
 	}
 }
+

@@ -37,6 +37,7 @@ const (
 const (
 	uiClockTick    = 150 * time.Millisecond
 	uiDockRefresh  = 15 * time.Millisecond
+	uiPasteResume  = 50 * time.Millisecond
 	uiStreamRender = 40 * time.Millisecond
 )
 
@@ -116,6 +117,7 @@ type uiState struct {
 	height        int
 	dockRows      int
 	dockTimer     *time.Timer
+	resumeTimer   *time.Timer
 	hidden        bool // a host dialog owns the screen
 	dialogPending bool // a slash command that opens a selector was submitted
 	mount         uint64
@@ -168,13 +170,26 @@ func (s *state) startUI(ctx sdk.Context) {
 		u.mu.Lock()
 		active := u.handle != nil && !u.closed
 		resume := u.dialogPending
-		if resume {
+		// A paste grows the editor after this listener returns. Keep the
+		// native editor on screen until the host has inserted the block and
+		// the dock has been measured; unhiding now paints the old frame over
+		// the first rows of the paste.
+		if resume && isBracketedPaste(data) {
+			if u.resumeTimer == nil {
+				u.resumeTimer = time.AfterFunc(uiPasteResume, u.finishResume)
+			}
+			resume = false
+		} else if resume {
 			u.dialogPending = false
 		}
 		u.mu.Unlock()
 		if !active {
 			return sdk.TerminalInputResult{}
 		}
+		// This runs before the editor inserts a paste. Reserve the rows the
+		// paste will add now, or the overlay renders one frame at its old
+		// height and paints over the first rows of the pasted block.
+		u.growDockForPaste(data)
 		if resume {
 			// The selector's keys never reach this listener, so the first
 			// chunk that does means it has closed.
@@ -318,6 +333,10 @@ func (u *uiState) run(s *state) {
 		u.dockTimer.Stop()
 		u.dockTimer = nil
 	}
+	if u.resumeTimer != nil {
+		u.resumeTimer.Stop()
+		u.resumeTimer = nil
+	}
 	quit := u.quit
 	unsubWidth, unsubInput := u.unsubWidth, u.unsubInput
 	u.unsubWidth, u.unsubInput = nil, nil
@@ -438,6 +457,49 @@ func (u *uiState) setHidden(hidden bool) {
 	u.mu.Unlock()
 	if handle != nil {
 		_ = handle.SetHidden(hidden)
+	}
+}
+
+// finishResume puts the overlay back after a paste that arrived while a
+// selector had it hidden. By now the host has inserted the paste and measured
+// the taller dock, so the restored frame ends above the editor.
+func (u *uiState) finishResume() {
+	u.mu.Lock()
+	u.resumeTimer = nil
+	pending := u.dialogPending
+	u.dialogPending = false
+	u.mu.Unlock()
+	if pending {
+		u.setHidden(false)
+		u.touch()
+	}
+}
+
+// resumeNavigated shows the overlay after a tree navigation, at the bottom:
+// the tree restores the branch at its selected entry, and a scroll left from
+// the view before the menu would otherwise leave a gap under the transcript.
+func (u *uiState) resumeNavigated() {
+	u.mu.Lock()
+	u.scroll = 0
+	u.mu.Unlock()
+	u.resume()
+}
+
+// resume clears a pending selector and shows the overlay now, for a host
+// action that closed the selector without sending the listener a key.
+func (u *uiState) resume() {
+	u.mu.Lock()
+	pending := u.dialogPending
+	hidden := u.hidden
+	u.dialogPending = false
+	if u.resumeTimer != nil {
+		u.resumeTimer.Stop()
+		u.resumeTimer = nil
+	}
+	u.mu.Unlock()
+	if pending || hidden {
+		u.setHidden(false)
+		u.touch()
 	}
 }
 
@@ -1310,6 +1372,69 @@ func (u *uiState) refreshDock() {
 		return
 	}
 	if u.measureDock(width) {
+		u.touch()
+	}
+}
+
+// isBracketedPaste reports a bracketed paste, which the terminal delivers as
+// one chunk between the paste markers.
+func isBracketedPaste(data string) bool {
+	_, ok := bracketedPasteBody(data)
+	return ok
+}
+
+func bracketedPasteBody(data string) (string, bool) {
+	const open, close = "\x1b[200~", "\x1b[201~"
+	start := strings.Index(data, open)
+	if start < 0 {
+		return "", false
+	}
+	start += len(open)
+	end := strings.Index(data[start:], close)
+	if end < 0 {
+		return "", false
+	}
+	return data[start : start+end], true
+}
+
+// pasteDockRows is the dock height after inserting a pasted block into the
+// editor at the cursor. Appending the block keeps the line count the editor
+// will draw; a paste that replaces a selection only over-counts, which leaves
+// a gap for the next measurement instead of covering the editor.
+func pasteDockRows(text, body string, width, height int) int {
+	body = strings.ReplaceAll(body, "\r\n", "\n")
+	body = strings.ReplaceAll(body, "\r", "\n")
+	predicted := text + body
+	content := editorRows(predicted, max(1, width-3), editorLineLimit(height))
+	content += completionRows(predicted)
+	return content + 3
+}
+
+// growDockForPaste raises the dock for a paste before the host editor sees it.
+// The later measurement lowers it again if the block replaced existing text.
+func (u *uiState) growDockForPaste(data string) {
+	body, ok := bracketedPasteBody(data)
+	if !ok {
+		return
+	}
+	text, err := u.ctx.GetEditorText()
+	if err != nil {
+		return
+	}
+	u.mu.Lock()
+	width, height := u.width, u.height
+	u.mu.Unlock()
+	if width <= 0 || height <= 0 {
+		return
+	}
+	rows := pasteDockRows(text, body, width, height)
+	u.mu.Lock()
+	grew := rows > u.dockRows
+	if grew {
+		u.dockRows = rows
+	}
+	u.mu.Unlock()
+	if grew {
 		u.touch()
 	}
 }
@@ -2438,16 +2563,16 @@ func registerUIEvents(e *sdk.Extension, s *state) {
 		return nil, nil
 	})
 	e.OnEvent(sdk.EventModelSelect, func(ctx sdk.Context, _ map[string]any) (any, error) {
-		u := ready(ctx)
-		if u != nil {
-			u.touch()
+		if u := ready(ctx); u != nil {
+			// The selector closes by consuming its key, so no later chunk
+			// reaches the input listener to bring the overlay back.
+			u.resume()
 		}
 		return nil, nil
 	})
 	e.OnEvent(sdk.EventThinkingLevelSelect, func(ctx sdk.Context, _ map[string]any) (any, error) {
-		u := ready(ctx)
-		if u != nil {
-			u.touch()
+		if u := ready(ctx); u != nil {
+			u.resume()
 		}
 		return nil, nil
 	})
