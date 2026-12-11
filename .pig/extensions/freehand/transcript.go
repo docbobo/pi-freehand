@@ -71,6 +71,7 @@ type state struct {
 	// the next request reports real usage again.
 	lastContextTokens *float64
 	contextEst        *float64
+	bash              *bashRun
 }
 
 func (s *state) reset() {
@@ -87,6 +88,9 @@ func (s *state) reset() {
 	s.resetFromBranch = false
 	s.lastContextTokens = nil
 	s.contextEst = nil
+	if s.bash != nil {
+		s.bash.reset()
+	}
 }
 
 // projectPath resolves a FreeHand project file from the working directory,

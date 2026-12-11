@@ -1,0 +1,104 @@
+package freehand
+
+import (
+	"strings"
+	"testing"
+
+	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+)
+
+func TestBashSummaryText(t *testing.T) {
+	commands := []string{
+		"rg foo", "rg bar", "grep -n x .", "find . -name '*.go'",
+		"cat a", "head b", "tail c",
+		"ls", "ls -la", "tree", "ls /tmp", "ls /var",
+		"go test ./...", "make", "git status", "pwd",
+	}
+	want := "Searched for 4 patterns, read 3 files, listed 5 directories, ran 4 shell commands"
+	if got := bashSummaryText(commands, 0, false); got != want {
+		t.Fatalf("summary = %q, want %q", got, want)
+	}
+	active := bashSummaryText(commands, 0, true)
+	if !strings.HasPrefix(active, "Searching for 4 patterns, reading 3 files") || !strings.HasSuffix(active, "…") {
+		t.Fatalf("active summary = %q", active)
+	}
+	if got := bashSummaryText(commands, 2, false); !strings.HasSuffix(got, " · 2 failed") {
+		t.Fatalf("failed summary = %q", got)
+	}
+}
+
+func TestBashRunSummaryMovesToLastDone(t *testing.T) {
+	b := newBashRun()
+	b.start("a", "rg foo")
+	b.start("b", "cat file")
+	var invalidated []string
+	b.remember("a", func() { invalidated = append(invalidated, "a") })
+	b.remember("b", func() { invalidated = append(invalidated, "b") })
+
+	b.end("a", false)
+	invalidated = nil
+	if !b.summaryCard("a") {
+		t.Fatal("first finished call did not draw the summary")
+	}
+	if b.summaryCard("b") {
+		t.Fatal("running call drew the summary")
+	}
+	b.end("b", true)
+	if b.summaryCard("a") {
+		t.Fatal("summary stayed on the earlier call")
+	}
+	if !b.summaryCard("b") {
+		t.Fatal("summary did not move to the last finished call")
+	}
+	if strings.Join(invalidated, ",") != "a,b" {
+		t.Fatalf("invalidated %v, want the old and new summary cards", invalidated)
+	}
+	commands, failed, active := b.turnSummary("b")
+	if len(commands) != 2 || failed != 1 || active {
+		t.Fatalf("turn = %v failed=%d active=%v", commands, failed, active)
+	}
+}
+
+func TestBashRenderCollapsesFinishedCalls(t *testing.T) {
+	b := newBashRun()
+	b.start("a", "rg foo")
+	if lines := b.callLines(sdk.UITheme{}, 80, 0, "a", "rg foo", false); len(lines) != 1 || !strings.Contains(lines[0], "rg foo") {
+		t.Fatalf("running call = %v", lines)
+	}
+	b.end("a", false)
+	if lines := b.callLines(sdk.UITheme{}, 80, 0, "a", "rg foo", false); len(lines) != 0 {
+		t.Fatalf("finished collapsed call drew %v", lines)
+	}
+	if lines := b.callLines(sdk.UITheme{}, 80, 0, "a", "rg foo", true); len(lines) != 1 {
+		t.Fatalf("expanded call = %v", lines)
+	}
+	if lines := b.resultLines(sdk.UITheme{}, 80, 0, "a", nil, false); len(lines) != 1 || !strings.Contains(lines[0], "Searched for 1 pattern") {
+		t.Fatalf("summary result = %v", lines)
+	}
+	empty := b.resultLines(sdk.UITheme{}, 80, 0, "b", nil, false)
+	if len(empty) != 0 {
+		t.Fatalf("unknown card drew %v", empty)
+	}
+	output := b.resultLines(sdk.UITheme{}, 80, 0, "a", []map[string]any{{"type": "text", "text": "out\nmore"}}, true)
+	if len(output) != 2 || !strings.Contains(output[1], "more") {
+		t.Fatalf("expanded output = %v", output)
+	}
+}
+
+func TestBashRunGroupsTurns(t *testing.T) {
+	b := newBashRun()
+	b.start("a", "ls")
+	b.end("a", false)
+	b.newTurn()
+	b.start("b", "rg x")
+	b.end("b", false)
+	if !b.summaryCard("a") || !b.summaryCard("b") {
+		t.Fatal("a new turn moved the earlier turn's summary")
+	}
+	if lines := b.resultLines(sdk.UITheme{}, 100, 0, "a", nil, false); len(lines) != 1 || !strings.Contains(lines[0], "Listed 1 directory") {
+		t.Fatalf("first turn summary = %v", lines)
+	}
+	if lines := b.resultLines(sdk.UITheme{}, 100, 0, "b", nil, false); len(lines) != 1 || !strings.Contains(lines[0], "Searched for 1 pattern") {
+		t.Fatalf("second turn summary = %v", lines)
+	}
+}

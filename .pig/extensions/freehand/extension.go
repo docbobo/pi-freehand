@@ -20,8 +20,9 @@ const extensionName = "freehand"
 //   - compaction disabled in .pig/settings.json, last-resort summarize kept
 func Extension() *sdk.Extension {
 	e := sdk.New(extensionName)
-	s := &state{}
+	s := &state{bash: newBashRun()}
 	e.RegisterTool(bashToolDefinition())
+	s.bash.install(e)
 
 	e.OnSessionStart(func(ctx sdk.Context, _ map[string]any) (any, error) {
 		s.startedAt = time.Now()

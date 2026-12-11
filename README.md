@@ -41,6 +41,7 @@ pig -ne --approve -e .pig/extensions/freehand -p "Your prompt"
 | `.pig/extensions/freehand/transcript.go` | the editable JSONL transcript, message construction, repair |
 | `.pig/extensions/freehand/bash_tool.go` | FreeHand's `bash`: 120 s default, detached-job hint, middle truncation |
 | `.pig/extensions/freehand/footer.go` | FreeHand's one-line footer: model and effort, busy hint, context bar, cost; the context figure matches the meter and carries `≈` after an edit estimate |
+| `.pig/extensions/freehand/bash_render.go` | folds a turn's finished `bash` cards into one `Searched for N patterns, read N files, listed N directories, ran N shell commands` line; `Ctrl+O` expands every card back to its command and output |
 | `.pig/settings.json` | `defaultTools: ["bash"]`, compaction off |
 | `.pig/freehand/config.json` | optional: `bash_timeout_s` (default 120), `tool_output_max_chars` (default 40000) |
 | `scripts/test.sh` | runs the Go tests of every extension that has them against the SDK staged by `pig` |
@@ -61,6 +62,7 @@ pig -ne --approve -e .pig/extensions/freehand -p "Your prompt"
 | compaction off | `compaction.enabled: false`; PiG keeps its last-resort summarize |
 | per-turn meter | a `[harness] turn N \| context … \| total in … (cached …) out … \| $… \| … min elapsed` line written into the transcript at `turn_end`; the context figure is the token count of the request that just ran, or — right after an edit is adopted — a size-scaled estimate of the edited transcript, as in upstream (`agent.py:409`, `1044`) |
 | one-line footer | `footer.go` installs PiG's `setFooter` renderer: model · effort on the left, then the context bar and cost on the right |
+| folded shell cards | `bash_render.go` installs `renderShell: self` renderers for `bash`: a running card shows its `$ command`, a finished one draws nothing, and the last finished card of the turn draws the FreeHand summary line instead; `Ctrl+O` expands the cards to commands and output |
 
 ## The transcript
 
