@@ -361,6 +361,39 @@ func TestEditorRowsFollowsWrappingAndTheVisibleWindow(t *testing.T) {
 	}
 }
 
+func TestFenceAt(t *testing.T) {
+	cases := []struct {
+		line, marker, lang string
+		ok                 bool
+	}{
+		{"```yaml", "```", "yaml", true},
+		{"  ~~~ go", "~~~", "go", true},
+		{"````", "````", "", true},
+		{"```go title=\"x\"", "```", "go", true},
+		{"``", "", "", false},
+		{"plain", "", "", false},
+	}
+	for _, tc := range cases {
+		marker, lang, ok := fenceAt(tc.line)
+		if marker != tc.marker || lang != tc.lang || ok != tc.ok {
+			t.Errorf("fenceAt(%q) = %q, %q, %v; want %q, %q, %v", tc.line, marker, lang, ok, tc.marker, tc.lang, tc.ok)
+		}
+	}
+}
+
+func TestPlainCodeDetection(t *testing.T) {
+	var theme sdk.UITheme
+	code := "settings:\n  theme: tokyo-night"
+	plain := []string{theme.Fg("mdCodeBlock", "settings:"), theme.Fg("mdCodeBlock", "  theme: tokyo-night")}
+	if !isPlainCode(plain, code, theme) {
+		t.Fatal("mdCodeBlock lines were not recognized as the fallback")
+	}
+	colored := []string{"\x1b[38;2;247;118;142msettings:\x1b[39m", "\x1b[38;2;158;206;106m  theme:\x1b[39m"}
+	if isPlainCode(colored, code, theme) {
+		t.Fatal("highlighted lines were mistaken for the fallback")
+	}
+}
+
 func TestMarkdownRendering(t *testing.T) {
 	u := newUIState()
 	text := "## Plan\n\nUse `go test` and **bold** and [docs](https://example.com).\n\n```go\nfmt.Println(\"hi\")\n```\n\n- one\n- two"

@@ -35,11 +35,12 @@ const (
 )
 
 const (
-	uiClockTick    = 150 * time.Millisecond
-	uiDockRefresh  = 15 * time.Millisecond
-	uiPasteResume  = 50 * time.Millisecond
-	uiStreamRender = 40 * time.Millisecond
-	uiWheelRender  = 16 * time.Millisecond
+	uiClockTick      = 150 * time.Millisecond
+	uiDockRefresh    = 15 * time.Millisecond
+	uiPasteResume    = 50 * time.Millisecond
+	uiStreamRender   = 40 * time.Millisecond
+	uiWheelRender    = 16 * time.Millisecond
+	uiHighlightRetry = 500 * time.Millisecond
 )
 
 var (
@@ -156,6 +157,7 @@ func (s *state) startUI(ctx sdk.Context) {
 		return
 	}
 	u.ctx = ctx
+	setHighlightWake(u.touch)
 	u.loadExtensionCommands(ctx)
 	u.theme = ctx.UITheme()
 	u.width = ctx.Width()
@@ -283,6 +285,7 @@ func (s *state) startUI(ctx sdk.Context) {
 		u.mu.Unlock()
 	}
 	if unsub, err := ctx.OnThemeChange(func(_ sdk.Context, theme sdk.UITheme) {
+		clearHighlightCache()
 		u.mu.Lock()
 		u.theme = theme
 		resume := u.hideForExtension
@@ -2281,6 +2284,119 @@ func stripANSI(text string) string {
 	return ansiControl.ReplaceAllString(text, "")
 }
 
+// fenceAt reads a fenced-code delimiter: three or more backticks or tildes,
+// with the info string's first word as the language.
+func fenceAt(line string) (marker, lang string, ok bool) {
+	trimmed := strings.TrimLeft(line, " \t")
+	if len(trimmed) < 3 || (trimmed[0] != '`' && trimmed[0] != '~') {
+		return "", "", false
+	}
+	ch := trimmed[0]
+	n := 0
+	for n < len(trimmed) && trimmed[n] == ch {
+		n++
+	}
+	if n < 3 {
+		return "", "", false
+	}
+	if fields := strings.Fields(strings.TrimSpace(trimmed[n:])); len(fields) > 0 {
+		lang = fields[0]
+	}
+	return trimmed[:n], lang, true
+}
+
+// codeCache keeps highlighted blocks across renders; the transcript is
+// rebuilt on every activity tick, and a host highlight round trip per block
+// per tick would be wasteful. The host loads a language's grammar in the
+// background, so a block first seen before its language is ready comes back
+// in the plain code color: keep retrying those on a timer until it does. A
+// theme change clears everything.
+var codeCache = struct {
+	sync.Mutex
+	lines  map[string][]string
+	misses map[string]int
+	wake   func()
+	waking bool
+}{lines: map[string][]string{}, misses: map[string]int{}}
+
+// highlightCode asks the host for highlight.js lines in the active theme.
+// A language the host is still loading comes back in the mdCodeBlock color;
+// retry it after a pause until the grammar is there, or five times for one it
+// truly does not know (five seconds).
+func highlightCode(code, lang string, theme sdk.UITheme) []string {
+	key := lang + "\x00" + code
+	codeCache.Lock()
+	if lines, ok := codeCache.lines[key]; ok {
+		codeCache.Unlock()
+		return lines
+	}
+	misses := codeCache.misses[key]
+	codeCache.Unlock()
+
+	lines := sdk.HighlightCode(code, lang)
+	plain := lang != "" && isPlainCode(lines, code, theme)
+	codeCache.Lock()
+	if !plain || misses+1 >= 10 {
+		if len(codeCache.lines) >= 256 {
+			codeCache.lines = map[string][]string{}
+		}
+		codeCache.lines[key] = lines
+		delete(codeCache.misses, key)
+	} else {
+		codeCache.misses[key] = misses + 1
+		scheduleHighlightWakeLocked()
+	}
+	codeCache.Unlock()
+	return lines
+}
+
+// isPlainCode reports whether the host returned the fallback: every line in
+// the mdCodeBlock color, before the language's grammar loaded.
+func isPlainCode(lines []string, code string, theme sdk.UITheme) bool {
+	plain := strings.Split(code, "\n")
+	if len(lines) != len(plain) {
+		return false
+	}
+	for i := range lines {
+		if lines[i] != theme.Fg("mdCodeBlock", plain[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// setHighlightWake points retries at the overlay's redraw; startUI installs it.
+func setHighlightWake(wake func()) {
+	codeCache.Lock()
+	codeCache.wake = wake
+	codeCache.Unlock()
+}
+
+// scheduleHighlightWakeLocked redraws once after the language-load pause, so
+// the next render can try the grammar again. One wake covers every block.
+func scheduleHighlightWakeLocked() {
+	if codeCache.waking || codeCache.wake == nil {
+		return
+	}
+	codeCache.waking = true
+	time.AfterFunc(uiHighlightRetry, func() {
+		codeCache.Lock()
+		codeCache.waking = false
+		wake := codeCache.wake
+		codeCache.Unlock()
+		if wake != nil {
+			wake()
+		}
+	})
+}
+
+func clearHighlightCache() {
+	codeCache.Lock()
+	codeCache.lines = map[string][]string{}
+	codeCache.misses = map[string]int{}
+	codeCache.Unlock()
+}
+
 // markdownBlock renders the Markdown subset FreeHand's terminal thread uses:
 // headings without their #s, fenced code, lists, quotes and rules. Inline
 // bold, italic, code, strikethrough and links are styled, and all text is
@@ -2290,15 +2406,31 @@ func (u *uiState) markdownBlock(first, rest, text string, width int) []string {
 	raw := strings.Split(strings.TrimRight(strings.ReplaceAll(text, "\r\n", "\n"), "\n"), "\n")
 	out := make([]string, 0, len(raw))
 	started := false
-	fence := false
 	for i := 0; i < len(raw); i++ {
 		line := raw[i]
 		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
-			fence = !fence
+		if marker, lang, ok := fenceAt(line); ok {
+			start := i + 1
+			i = start
+			for ; i < len(raw); i++ {
+				if strings.HasPrefix(strings.TrimSpace(raw[i]), marker) {
+					break
+				}
+			}
+			code := strings.Join(raw[start:i], "\n")
+			if code != "" {
+				for _, highlighted := range highlightCode(code, lang, u.theme) {
+					mark := rest
+					if !started {
+						mark = first
+						started = true
+					}
+					out = append(out, u.wrapStyled(mark, rest, highlighted, width)...)
+				}
+			}
 			continue
 		}
-		if !fence && i+1 < len(raw) && isTableRow(line) && isTableSeparator(raw[i+1]) {
+		if i+1 < len(raw) && isTableRow(line) && isTableSeparator(raw[i+1]) {
 			tableStart := i
 			header := splitTableRow(line)
 			aligns := tableAlignments(raw[i+1])
@@ -2327,8 +2459,6 @@ func (u *uiState) markdownBlock(first, rest, text string, width int) []string {
 		mark := rest
 		body := line
 		switch {
-		case fence:
-			body = u.theme.Fg("mdCodeBlock", line)
 		case trimmed == "":
 			if started {
 				out = append(out, u.mark(rest))
