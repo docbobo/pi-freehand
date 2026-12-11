@@ -25,6 +25,21 @@ extensions:
 
 tools: [bash]
 
+settings:
+  quietStartup: true
+  tuiMode: fullscreen
+  theme: tokyo-night
+
+themes:
+  - name: tokyo-night
+    origins: [local:./.pig/extensions/tokyo-night/assets/themes/tokyo-night.json]
+  - name: tokyo-night-storm
+    origins: [local:./.pig/extensions/tokyo-night/assets/themes/tokyo-night-storm.json]
+  - name: tokyo-night-moon
+    origins: [local:./.pig/extensions/tokyo-night/assets/themes/tokyo-night-moon.json]
+  - name: tokyo-night-day
+    origins: [local:./.pig/extensions/tokyo-night/assets/themes/tokyo-night-day.json]
+
 discovery:
   extensions: []
   skills: []

@@ -377,6 +377,12 @@ words lead.
 To go back to the stock Tokyo Night palette, set `"theme": "tokyo-night"` in
 `.pig/settings.json` (or delete the key), or run with `--theme tokyo-night`.
 
+`freehand-gc.yaml` also bundles the four Tokyo Night themes and sets the
+Piglet's `settings.theme` to `tokyo-night`, so a built binary uses Tokyo Night
+when no global or project setting overrides it. A source run from this folder
+still uses `.pig/settings.json`'s `freehand` theme, which outranks the Piglet
+default.
+
 ## The Piglet, and ignoring global settings
 
 `freehand-gc.yaml` declares the rig as a named Piglet (prompt, the `freehand`
