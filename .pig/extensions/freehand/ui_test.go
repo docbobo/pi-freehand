@@ -666,12 +666,12 @@ func TestOtherHarnessNotesDoNotClaimAnEdit(t *testing.T) {
 }
 
 func TestSlashDialogCommandsAreRecognized(t *testing.T) {
-	for _, text := range []string{"/thinking", "/model gpt", " /settings", "/tree"} {
+	for _, text := range []string{"/thinking", "/model gpt", " /settings", "/tree", "/thin", "/tre", "/sett", "/mod"} {
 		if !slashOpensDialog(text) {
 			t.Errorf("%q was not recognized as a dialog command", text)
 		}
 	}
-	for _, text := range []string{"", "hello", "/help", "/thinkingx"} {
+	for _, text := range []string{"", "hello", "/help", "/thinkingx", "/", "/n", "/c", "/tes"} {
 		if slashOpensDialog(text) {
 			t.Errorf("%q was mistaken for a dialog command", text)
 		}

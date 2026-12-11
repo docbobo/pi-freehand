@@ -2264,12 +2264,30 @@ var dialogCommands = map[string]bool{
 
 // slashOpensDialog reports a submitted slash command that opens a native
 // selector. Its keys are taken by the selector, not by extension listeners.
+//
+// Enter on a command the completion menu is still offering submits the
+// completed command, but this listener runs before the editor applies that
+// completion and so sees only the typed prefix ("/thin" for "/thinking").
+// Treat a bare prefix of a selector command as that command; otherwise the
+// selector opens under an overlay that never stepped aside.
 func slashOpensDialog(text string) bool {
 	fields := strings.Fields(strings.TrimSpace(text))
 	if len(fields) == 0 {
 		return false
 	}
-	return dialogCommands[strings.ToLower(fields[0])]
+	command := strings.ToLower(fields[0])
+	if dialogCommands[command] {
+		return true
+	}
+	if len(fields) > 1 || len(command) < 2 || !strings.HasPrefix(command, "/") {
+		return false
+	}
+	for name := range dialogCommands {
+		if strings.HasPrefix(name, command) {
+			return true
+		}
+	}
+	return false
 }
 
 func uiPromptIsDialog(data map[string]any) bool {
