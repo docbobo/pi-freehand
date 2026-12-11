@@ -74,11 +74,15 @@ func TestBashRenderCollapsesFinishedCalls(t *testing.T) {
 	if lines := b.callLines(sdk.UITheme{}, 80, 0, "a", "rg foo", true); len(lines) != 1 {
 		t.Fatalf("expanded call = %v", lines)
 	}
-	if lines := b.resultLines(sdk.UITheme{}, 80, 0, "a", "rg foo", "", nil, false); len(lines) != 3 ||
+	if lines := b.resultLines(sdk.UITheme{}, 80, 0, "a", "rg foo", "", nil, false); len(lines) != 2 ||
 		!strings.Contains(lines[0], "rg foo") || !strings.Contains(lines[0], bashBranch) ||
-		strings.TrimSpace(lines[1]) != bashPipe ||
+		strings.TrimSpace(lines[1]) != bashPipe {
+		t.Fatalf("running block = %v, want the command and its pipe spacer only", lines)
+	}
+	b.endTurn()
+	if lines := b.resultLines(sdk.UITheme{}, 80, 0, "a", "rg foo", "", nil, false); len(lines) != 3 ||
 		!strings.Contains(lines[2], "Searched for 1 pattern") || !strings.Contains(lines[2], bashElbow) || !strings.Contains(lines[2], "\u2713") {
-		t.Fatalf("summary block = %v, want the command under a branch, a pipe spacer and the elbow and tick", lines)
+		t.Fatalf("summary block = %v, want the elbow and tick after the pipe spacer", lines)
 	}
 	empty := b.resultLines(sdk.UITheme{}, 80, 0, "b", "cat x", "", nil, false)
 	if len(empty) != 0 {
@@ -181,6 +185,7 @@ func TestBashRunGroupsTurns(t *testing.T) {
 	b := newBashRun()
 	b.start("a", "ls")
 	b.end("a", false)
+	b.endTurn()
 	b.newTurn()
 	b.start("b", "rg x")
 	b.end("b", false)
@@ -190,6 +195,7 @@ func TestBashRunGroupsTurns(t *testing.T) {
 	if lines := b.resultLines(sdk.UITheme{}, 100, 0, "a", "ls", "", nil, false); len(lines) != 3 || !strings.Contains(lines[2], "Listed 1 directory") {
 		t.Fatalf("first turn summary = %v", lines)
 	}
+	b.endTurn()
 	if lines := b.resultLines(sdk.UITheme{}, 100, 0, "b", "rg x", "", nil, false); len(lines) != 3 || !strings.Contains(lines[2], "Searched for 1 pattern") {
 		t.Fatalf("second turn summary = %v", lines)
 	}

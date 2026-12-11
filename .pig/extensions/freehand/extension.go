@@ -73,6 +73,7 @@ func Extension() *sdk.Extension {
 
 	e.OnEvent(sdk.EventAgentEnd, func(ctx sdk.Context, _ map[string]any) (any, error) {
 		s.installFooter(ctx)
+		s.bash.endTurn()
 		s.work.finish(ctx)
 		return nil, nil
 	})

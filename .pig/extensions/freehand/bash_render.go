@@ -39,10 +39,13 @@ type bashRun struct {
 	// of the code. A card redraws on every invalidation; the host's highlighter
 	// is not meant to run on the same text twice.
 	cache map[string][]string
+	// finished marks a turn whose run ended: only then does its block close
+	// with the summary elbow, so the block stays open while the model works.
+	finished map[int]bool
 }
 
 func newBashRun() *bashRun {
-	return &bashRun{byID: map[string]*bashCall{}, invalid: map[string]func(){}, summary: map[int]string{}, cache: map[string][]string{}}
+	return &bashRun{byID: map[string]*bashCall{}, invalid: map[string]func(){}, summary: map[int]string{}, cache: map[string][]string{}, finished: map[int]bool{}}
 }
 
 func (b *bashRun) reset() {
@@ -53,6 +56,7 @@ func (b *bashRun) reset() {
 	b.invalid = map[string]func(){}
 	b.summary = map[int]string{}
 	b.cache = map[string][]string{}
+	b.finished = map[int]bool{}
 	b.mu.Unlock()
 }
 
@@ -114,6 +118,7 @@ func (b *bashRun) seedTranscript(path string) {
 	b.summary = map[int]string{}
 	for t := range turns {
 		b.summary[t] = b.lastDoneLocked(t)
+		b.finished[t] = true
 	}
 }
 
@@ -198,6 +203,33 @@ func (b *bashRun) summaryCard(id string) bool {
 		return false
 	}
 	return b.lastDoneLocked(call.turn) == id
+}
+
+// turnFinished reports whether the card's turn has ended.
+func (b *bashRun) turnFinished(id string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	call := b.byID[id]
+	if call == nil {
+		return true
+	}
+	return b.finished[call.turn]
+}
+
+// endTurn closes the current turn and redraws its summary card, so the block
+// gains its elbow only once the run is over.
+func (b *bashRun) endTurn() {
+	b.mu.Lock()
+	turn := b.turn
+	b.finished[turn] = true
+	var redraw func()
+	if id := b.summary[turn]; id != "" {
+		redraw = b.invalid[id]
+	}
+	b.mu.Unlock()
+	if redraw != nil {
+		redraw()
+	}
 }
 
 // turnSummary describes the turn a card belongs to: the commands in it, the
@@ -371,6 +403,9 @@ func (b *bashRun) resultLines(theme sdk.UITheme, width, pad int, id, command, la
 		}
 		out = append(out, b.commandLine(theme, width, pad, "blk:"+call.id, call.command, "dim"))
 		out = append(out, padding(pad)+theme.Fg("dim", bashPipe))
+	}
+	if !b.turnFinished(id) {
+		return out // still running: the block stays open
 	}
 	commands, failed, active := b.turnSummary(id)
 	text := bashSummaryText(commands, failed, active)
