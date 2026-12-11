@@ -685,8 +685,6 @@ func bashResultText(content []map[string]any) string {
 	return text.String()
 }
 
-// outputLines draws one call's result. The language comes from the call when
-// the model named one, else from the command: a file it read, a diff, JSON.
 // tailLines draws the last rows a running command wrote, in the same shape as
 // a finished command's output so the block does not jump when it completes.
 func (b *bashRun) tailLines(theme sdk.UITheme, width, pad int, id string) []string {
@@ -708,6 +706,8 @@ func (b *bashRun) tailLines(theme sdk.UITheme, width, pad int, id string) []stri
 	return out
 }
 
+// outputLines draws one call's result. The language comes from the call when
+// the model named one, else from the command: a file it read, a diff, JSON.
 func (b *bashRun) outputLines(theme sdk.UITheme, width, pad int, call *bashCall) []string {
 	body := call.output
 	if strings.TrimSpace(body) == "" {
