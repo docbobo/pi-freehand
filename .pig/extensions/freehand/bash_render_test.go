@@ -1,6 +1,8 @@
 package freehand
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -142,6 +144,36 @@ func TestBashOutputLanguageOverride(t *testing.T) {
 	lines := b.resultLines(sdk.UITheme{}, 80, 0, "a", "ls", "json", []map[string]any{{"type": "text", "text": "{\"a\": 1}"}}, true)
 	if len(lines) != 1 || !strings.Contains(lines[0], "\"a\"") {
 		t.Fatalf("highlighted json = %v", lines)
+	}
+}
+
+func TestBashSeedTranscript(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.freehand-transcript.jsonl")
+	lines := []string{
+		`{"role":"user","content":[{"type":"text","text":"go"}]}`,
+		`{"role":"assistant","content":[{"type":"toolCall","id":"a","name":"bash","arguments":{"command":"ls"}}]}`,
+		`{"role":"toolResult","toolCallId":"a","isError":false}`,
+		`{"role":"assistant","content":[{"type":"toolCall","id":"b","name":"bash","arguments":{"command":"rg x"}}]}`,
+		`{"role":"toolResult","toolCallId":"b","isError":true}`,
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b := newBashRun()
+	b.seedTranscript(path)
+	if b.summaryCard("a") || !b.summaryCard("b") {
+		t.Fatal("seeded summary did not land on the last finished call")
+	}
+	commands, failed, active := b.turnSummary("b")
+	if len(commands) != 2 || failed != 1 || active {
+		t.Fatalf("seeded turn = %v failed=%d active=%v", commands, failed, active)
+	}
+	if lines := b.resultLines(sdk.UITheme{}, 100, 0, "b", "", "", nil, false); len(lines) != 5 {
+		t.Fatalf("seeded block = %v, want two command rows, two spacers and the elbow", lines)
+	}
+	b.newTurn()
+	if b.turn != 2 {
+		t.Fatalf("next turn = %d, want 2 after seeding one turn", b.turn)
 	}
 }
 

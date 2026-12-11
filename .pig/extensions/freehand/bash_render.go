@@ -1,7 +1,9 @@
 package freehand
 
 import (
+	"encoding/json"
 	"hash/fnv"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -52,6 +54,67 @@ func (b *bashRun) reset() {
 	b.summary = map[int]string{}
 	b.cache = map[string][]string{}
 	b.mu.Unlock()
+}
+
+// seedTranscript rebuilds the fold state from a FreeHand transcript, so a
+// resumed session draws its history in the same blocks as the live one: each
+// user message starts a turn, each bash call joins it, and a tool result
+// finishes the call. A fresh session has no transcript and seeds nothing.
+func (b *bashRun) seedTranscript(path string) {
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	turn := 0
+	turns := map[int]bool{}
+	for _, line := range strings.Split(string(body), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var entry map[string]any
+		if json.Unmarshal([]byte(line), &entry) != nil {
+			continue
+		}
+		switch stringValue(entry["role"]) {
+		case "user":
+			turn++
+		case "assistant":
+			for _, raw := range listValue(entry["content"]) {
+				block, _ := raw.(map[string]any)
+				if stringValue(block["type"]) != "toolCall" || stringValue(block["name"]) != "bash" {
+					continue
+				}
+				id := stringValue(block["id"])
+				if id == "" {
+					continue
+				}
+				if _, seen := b.byID[id]; seen {
+					continue
+				}
+				args, _ := block["arguments"].(map[string]any)
+				call := &bashCall{turn: turn, id: id, command: stringValue(args["command"])}
+				b.calls = append(b.calls, call)
+				b.byID[id] = call
+			}
+		case "toolResult":
+			if call := b.byID[stringValue(entry["toolCallId"])]; call != nil {
+				failed, _ := entry["isError"].(bool)
+				call.done, call.failed = true, failed
+			}
+		}
+	}
+	if turn > b.turn {
+		b.turn = turn
+	}
+	for _, call := range b.calls {
+		turns[call.turn] = true
+	}
+	b.summary = map[int]string{}
+	for t := range turns {
+		b.summary[t] = b.lastDoneLocked(t)
+	}
 }
 
 // newTurn starts a new group of bash cards.

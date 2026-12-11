@@ -56,6 +56,7 @@ func Extension() *sdk.Extension {
 		// spacer between the blocks around it. Live thinking still draws.
 		_ = ctx.OwnThinkingRuns(true)
 		s.reset()
+		s.bash.seedTranscript(transcriptPath(ctx))
 		s.seedTotals(ctx)
 		enforceLoadout(ctx)
 		s.installFooter(ctx)
