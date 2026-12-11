@@ -105,6 +105,7 @@ type uiState struct {
 	input             []rune
 	cursor            int
 	scroll            int
+	maxScroll         int
 	history           []string
 	histIndex         int
 	quitArmed         time.Time
@@ -439,6 +440,12 @@ func (c *overlayComponent) Render(width int) []string {
 	out := snap.renderBody(width, snap.height)
 
 	u.mu.Lock()
+	// Content can shrink under the viewport (folding a command, a new
+	// layout). Clamp the stored offset to what this frame can show, or
+	// every later scroll stays outside the range and draws the same frame.
+	if snap.maxScroll < u.scroll {
+		u.scroll = snap.maxScroll
+	}
 	if u.gen == gen {
 		u.frame, u.frameGen, u.frameW, u.frameH, u.frameScroll = out, gen, width, u.height, u.scroll
 	}
@@ -1597,9 +1604,11 @@ func (u *uiState) renderBody(width, height int) []string {
 	if bodyHeight < 1 {
 		bodyHeight = 1
 	}
-	if scroll > max(0, len(lines)-bodyHeight) {
-		scroll = max(0, len(lines)-bodyHeight)
+	maxScroll := max(0, len(lines)-bodyHeight)
+	if scroll > maxScroll {
+		scroll = maxScroll
 	}
+	u.maxScroll = maxScroll
 	end := len(lines) - scroll
 	start := end - bodyHeight
 	if start < 0 {

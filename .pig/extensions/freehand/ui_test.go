@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -358,6 +359,29 @@ func TestEditorRowsFollowsWrappingAndTheVisibleWindow(t *testing.T) {
 	}
 	if got := editorRows(strings.Repeat("x", 60*20), 60, 9); got != 9 {
 		t.Fatalf("long prompt = %d rows, want the 9-row window", got)
+	}
+}
+
+func TestScrollClampsWhenContentShrinks(t *testing.T) {
+	u := newUIState()
+	u.mount = 1
+	u.width, u.height = 80, 20
+	u.turns = []uiTurn{{
+		HasUser:  true,
+		Messages: []uiMessage{{Role: "assistant", Blocks: []uiBlock{{Kind: "text", Text: strings.Repeat("line\n", 100)}}}},
+	}}
+	c := &overlayComponent{u: u, mount: 1}
+	u.scroll = 500 // the expanded transcript was scrolled far up
+	first := c.Render(80)
+	if u.scroll >= 500 {
+		t.Fatalf("scroll stayed outside the shorter transcript: %d", u.scroll)
+	}
+	// The old bug: the stored offset stayed out of range, so scrolling down
+	// drew the same clamped frame and the view appeared frozen.
+	u.scrollDown(1)
+	second := c.Render(80)
+	if slices.Equal(first, second) {
+		t.Fatal("scrolling after the transcript shrank did not redraw")
 	}
 }
 
