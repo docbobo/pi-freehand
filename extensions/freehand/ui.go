@@ -2129,11 +2129,15 @@ func (u *uiState) systemReminderLines(text string, width int) []string {
 // FreeHand sets a person's words apart from the thread. What you write is
 // Markdown like the model's prose (a prompt is often a whole document), so it
 // is rendered rather than shown as source; the prose keeps the band's weight.
-// A very long prompt keeps its start, its end and a count of what is left out.
+// The folded thread keeps a very long prompt's start, its end and a count of
+// what is left out; Ctrl+O, which unfolds the commands, unfolds the prompt too.
 func (u *uiState) userLines(text string, width int) []string {
 	text = cleanText(text)
 	raw := strings.Split(strings.TrimRight(strings.ReplaceAll(text, "\r\n", "\n"), "\n"), "\n")
-	rendered := u.markdownBlock(uiUserMark, uiUserRest, strings.Join(cutPrompt(raw), "\n"), width, u.theme.Bold)
+	if u.detail == detailFolded {
+		raw = cutPrompt(raw)
+	}
+	rendered := u.markdownBlock(uiUserMark, uiUserRest, strings.Join(raw, "\n"), width, u.theme.Bold)
 	out := make([]string, 0, len(rendered))
 	for _, row := range rendered {
 		out = append(out, u.theme.Bg("userMessageBg", padVisible(row, width)))

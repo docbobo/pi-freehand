@@ -558,6 +558,27 @@ func TestLongUserPromptKeepsItsEnds(t *testing.T) {
 	}
 }
 
+func TestExpandedUserPromptShowsEveryLine(t *testing.T) {
+	var rows []string
+	for i := 0; i < 20; i++ {
+		rows = append(rows, "line "+itoa(i))
+	}
+	prompt := strings.Join(rows, "\n")
+	for _, detail := range []uiDetail{detailFirst, detailCommands, detailOutput} {
+		u := newUIState()
+		u.detail = detail
+		lines := stripANSI(strings.Join(u.userLines(prompt, 80), "\n"))
+		if strings.Contains(lines, "more lines") {
+			t.Errorf("detail %d still cut the prompt:\n%s", detail, lines)
+		}
+		for i := 0; i < 20; i++ {
+			if !strings.Contains(lines, "line "+itoa(i)) {
+				t.Errorf("detail %d lost %q:\n%s", detail, "line "+itoa(i), lines)
+			}
+		}
+	}
+}
+
 func TestWrappedUserPromptContinuesOnThread(t *testing.T) {
 	u := newUIState()
 	lines := u.userLines(strings.Repeat("word ", 20), 40)
