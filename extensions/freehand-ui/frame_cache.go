@@ -49,31 +49,44 @@ func (c *frameCache) invalidate(kind cacheKind) {
 	}
 }
 
-// generation is the state a render started from; a render stores its result
-// only if the same generation is still current when it finishes.
-func (c *frameCache) generation() (gen, geom, live uint64) {
-	return c.gen, c.geom, c.live
+// renderTicket is what a render started from: the generations and the
+// transcript rows it may reuse. It is opaque to the caller.
+type renderTicket struct {
+	gen, geom, live uint64
+	rows            rowsState
 }
 
-func (c *frameCache) sameGeneration(gen, geom, live uint64) bool {
-	return c.gen == gen && c.geom == geom && c.live == live
-}
-
-func (c *frameCache) frameHit(width, height, scroll int) ([]string, bool) {
+// begin returns the cached frame when it is still current, or a ticket for a
+// draw to fill in.
+func (c *frameCache) begin(width, height, scroll int) (renderTicket, []string, bool) {
 	f := c.frame
-	if f.lines == nil || f.gen != c.gen || f.geom != c.geom || f.live != c.live ||
-		f.w != width || f.h != height || f.scroll != scroll {
-		return nil, false
+	if f.lines != nil && f.gen == c.gen && f.geom == c.geom && f.live == c.live &&
+		f.w == width && f.h == height && f.scroll == scroll {
+		return renderTicket{}, append([]string(nil), f.lines...), true
 	}
-	return append([]string(nil), f.lines...), true
+	return renderTicket{gen: c.gen, geom: c.geom, live: c.live, rows: c.rows}, nil, false
 }
 
-func (c *frameCache) storeFrame(lines []string, gen, geom, live uint64, width, height, scroll int) {
-	c.frame = frameState{lines: lines, gen: gen, geom: geom, live: live, w: width, h: height, scroll: scroll}
+// seed gives a render snapshot the generations and rows the ticket started
+// from, so the row cache can answer without rebuilding the thread.
+func (t renderTicket) seed(c *frameCache) {
+	c.gen, c.geom, c.live = t.gen, t.geom, t.live
+	c.rows, c.cacheRows = t.rows, true
 }
 
-// rowsForSnapshot hands the render the last transcript rows and the key they
-// were built under.
-func (c *frameCache) rowsForSnapshot() rowsState { return c.rows }
+// finish stores what the draw produced, unless the content generation moved
+// while it ran, and clamps the scroll into the frame it just built.
+func (c *frameCache) finish(t renderTicket, drawn frameCache, width, height, scroll int, out []string, maxScroll int) int {
+	if maxScroll < scroll {
+		scroll = maxScroll
+	}
+	if c.gen == t.gen {
+		c.rows = drawn.rows
+		if c.geom == t.geom && c.live == t.live {
+			c.frame = frameState{lines: out, gen: t.gen, geom: t.geom, live: t.live, w: width, h: height, scroll: scroll}
+		}
+	}
+	return scroll
+}
 
 func (c *frameCache) storeRows(rows rowsState) { c.rows = rows }

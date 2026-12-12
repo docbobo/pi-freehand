@@ -75,6 +75,9 @@ type uiTurn struct {
 	Prompt   string
 	HasUser  bool
 	Messages []uiMessage
+	// Provisional marks a prompt the editor painted when Enter was pressed,
+	// before the host reported the user message it actually sent.
+	Provisional bool
 	// Note is a harness note between turns, such as the model having edited
 	// its own transcript. FreeHand draws these as a ◆ line, not as a prompt.
 	Note string
@@ -408,32 +411,20 @@ func (c *overlayComponent) Render(width int) []string {
 	// call, which renders must not make: the host waits for this frame.
 	u.refreshLiveHeight()
 	u.mu.Lock()
-	if out, ok := u.cache.frameHit(width, u.height, u.scroll); ok {
-		u.mu.Unlock()
+	ticket, out, cached := u.cache.begin(width, u.height, u.scroll)
+	u.mu.Unlock()
+	if cached {
 		return out
 	}
-	gen, geom, live := u.cache.generation()
-	rows := u.cache.rowsForSnapshot()
-	u.mu.Unlock()
 
 	snap := u.snapshot()
-	snap.cache.cacheRows = true
-	snap.cache.rows = rows
-	out := snap.renderBody(width, snap.height)
+	ticket.seed(&snap.cache)
+	out = snap.renderBody(width, snap.height)
 
 	u.mu.Lock()
-	// Content can shrink under the viewport (folding a command, a new
-	// layout). Clamp the stored offset to what this frame can show, or
-	// every later scroll stays outside the range and draws the same frame.
-	if snap.maxScroll < u.scroll {
-		u.scroll = snap.maxScroll
-	}
-	if u.cache.gen == gen {
-		u.cache.storeRows(snap.cache.rows)
-		if u.cache.sameGeneration(gen, geom, live) {
-			u.cache.storeFrame(out, gen, geom, live, width, u.height, u.scroll)
-		}
-	}
+	// The cache clamps the offset into the frame it just built: content can
+	// shrink under the viewport (folding a command, a new layout).
+	u.scroll = u.cache.finish(ticket, snap.cache, width, u.height, u.scroll, out, snap.maxScroll)
 	u.mu.Unlock()
 	return out
 }
