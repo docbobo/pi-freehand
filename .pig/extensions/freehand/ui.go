@@ -160,6 +160,11 @@ func (s *state) startUI(ctx sdk.Context) {
 		return
 	}
 	u.ctx = ctx
+	// PiG draws its Working loader in the dock. The overlay ends above the
+	// dock instead of covering the whole screen, so that loader would sit
+	// under the thread while FreeHand draws its own activity line. Hide it:
+	// the FreeHand line replaces PiG's spinner.
+	ctx.SetWorkingVisible(false)
 	setHighlightWake(u.touch)
 	u.theme = ctx.UITheme()
 	u.width = ctx.Width()
