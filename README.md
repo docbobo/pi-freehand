@@ -161,7 +161,9 @@ note in the thread. A harness note about a transcript edit is drawn as
 FreeHand draws it, instead of the raw `[harness]` line. Before a request has
 reported usage, the note falls back to `861 → 1111 items`. The model's prose is indented under `│` and
 rendered as Markdown (headings, fenced code, lists, quotes, rules, and inline
-bold, italic, code, strikethrough and links). A nested list keeps its levels,
+bold, italic, code, strikethrough and links). A link is an OSC 8 hyperlink on a
+terminal that supports them; otherwise its address follows the label in
+parentheses. A nested list keeps its levels,
 four columns each as PiG draws them and cut back in a narrow thread, and a
 wrapped item's text hangs past its marker.
 Consecutive `bash` calls and `codemode` scripts are folded into one summary by
@@ -344,11 +346,16 @@ configuration: `settings.json`, the theme, and the runtime prompt.
 | `.pig/freehand/prompt.md` | FreeHand's prompt, word for word, with its two runtime placeholders resolved |
 | `extensions/freehand/extension.go` | the harness: system prompt override, context/turn events, meter, revert; publishes the footer's figures on PiG's event bus |
 | `extensions/freehand/context.go` | FreeHand's `<context>` block: environment, user and project instructions, skills, MCP servers; built once for the first user message, 40,000 characters per file |
-| `extensions/freehand/transcript.go` | the editable JSONL transcript, message construction, repair |
+| `extensions/freehand/transcript.go` | the JSONL format: message construction, image handling, repair and the primitives the transcript module writes |
+| `extensions/freehand/transcript_ops.go` | the transcript module: the in-memory mirror, reset, context/turn/settle events, adoption of the model's edits, the meter and the HUD figures |
 | `extensions/freehand/bash_tool.go` | FreeHand's `bash`: 120 s default, a `cwd` or leading `cd DIR &&` as the directory, detached-job hint, middle truncation |
 | `extensions/freehand-ui/extension.go` | the UI extension: starts the overlay, owns the footer and shortcuts, and reads the harness's totals from the event bus |
 | `extensions/freehand-ui/footer.go` | FreeHand's one-line footer: model and effort, busy hint, context bar, cost; the context figure matches the meter and carries `≈` after an edit estimate |
-| `extensions/freehand-ui/ui.go` | the full-screen FreeHand UI: shaded messages, folded shell runs with failure tails, a non-default working directory after each command's status, turn receipts and the live activity line; it leaves PiG's editor and footer in place and takes PageUp/PageDown, Ctrl+O and Ctrl+T |
+| `extensions/freehand-ui/thread.go` | the thread: turns, streamed messages, command runs, the detail ladder, activity line and every row renderer |
+| `extensions/freehand-ui/input.go` | the prompt input: edit buffer, cursor, history and the quit arming; keys become submit/abort/quit actions |
+| `extensions/freehand-ui/frame_cache.go` | the frame and transcript-row caches, keyed by content, geometry and live-activity generations |
+| `extensions/freehand-ui/skill.go` | the one-band form of a skill activation, shared by the typed command and the expanded message |
+| `extensions/freehand-ui/ui.go` | the overlay's host adapter: mount, dock geometry, scrolling and frame composition; the full-screen FreeHand UI: shaded messages, folded shell runs with failure tails, a non-default working directory after each command's status, turn receipts and the live activity line; it leaves PiG's editor and footer in place and takes PageUp/PageDown, Ctrl+O and Ctrl+T |
 | `extensions/freehand-ui/markdown.go` | the thread's Markdown renderer: headings, fenced code with host highlighting, lists, quotes, rules, tables and inline styling, with wrapping and terminal-control cleaning |
 | `extensions/freehand-ui/command_run.go` | one shell command or codemode script: its kind and glyph, leading-`cd` display, result parsing, timing/exit/cwd metadata, failure and the folded run summary |
 | `extensions/freehand-ui/prompt_arrow.go` | the `› ` prompt gutter with aligned continuation lines, the empty-prompt placeholder, and `@` file completion |

@@ -105,6 +105,8 @@ func (d uiDetail) prev() uiDetail { return (d + 3) % 4 }
 type uiState struct {
 	mu sync.Mutex
 	*thread
+	*promptInput
+	cache frameCache
 
 	ctx sdk.Context
 
@@ -117,13 +119,8 @@ type uiState struct {
 	flash      string
 	flashUntil time.Time
 	spinStop   chan struct{}
-	input      []rune
-	cursor     int
 	scroll     int
 	maxScroll  int
-	history    []string
-	histIndex  int
-	quitArmed  time.Time
 	quit       bool
 	closed     bool
 	invalidate func()
@@ -156,29 +153,15 @@ type uiState struct {
 	// the scroll offset. The transcript rows are cached under gen and width, so
 	// a prompt that wraps to another row — a geometry change — re-slices the
 	// cached thread instead of re-rendering every turn in it.
-	gen         uint64
-	geomGen     uint64
-	liveGen     uint64
-	frame       []string
-	frameGen    uint64
-	frameGeom   uint64
-	frameLive   uint64
-	frameW      int
-	frameH      int
-	frameScroll int
 	// cached is the rendered transcript, without the activity and flash rows
 	// that change on their own. cacheRows is set only on the snapshot Render
 	// works from, so tests and other callers see a fresh render.
-	cached    []string
-	cachedGen uint64
-	cachedW   int
-	cacheRows bool
 }
 
 func newUIState() *uiState {
 	// Until the host reports an editor, assume its one-row form: top border,
 	// the input row, bottom border and footer.
-	return &uiState{thread: &thread{tools: map[string]commandRun{}}, dockRows: 4}
+	return &uiState{thread: &thread{tools: map[string]commandRun{}}, promptInput: &promptInput{}, dockRows: 4}
 }
 
 // syncThinkingSetting reads PiG's hideThinkingBlock setting once, when the
@@ -429,18 +412,17 @@ func (c *overlayComponent) Render(width int) []string {
 	// call, which renders must not make: the host waits for this frame.
 	u.refreshLiveHeight()
 	u.mu.Lock()
-	if u.frameGen == u.gen && u.frameGeom == u.geomGen && u.frameLive == u.liveGen && u.frameW == width && u.frameH == u.height && u.frameScroll == u.scroll {
-		out := append([]string(nil), u.frame...)
+	if out, ok := u.cache.frameHit(width, u.height, u.scroll); ok {
 		u.mu.Unlock()
 		return out
 	}
-	gen, geom, live := u.gen, u.geomGen, u.liveGen
-	cached, cachedGen, cachedW := u.cached, u.cachedGen, u.cachedW
+	gen, geom, live := u.cache.generation()
+	rows := u.cache.rowsForSnapshot()
 	u.mu.Unlock()
 
 	snap := u.snapshot()
-	snap.cacheRows = true
-	snap.cached, snap.cachedGen, snap.cachedW = cached, cachedGen, cachedW
+	snap.cache.cacheRows = true
+	snap.cache.rows = rows
 	out := snap.renderBody(width, snap.height)
 
 	u.mu.Lock()
@@ -450,11 +432,10 @@ func (c *overlayComponent) Render(width int) []string {
 	if snap.maxScroll < u.scroll {
 		u.scroll = snap.maxScroll
 	}
-	if u.gen == gen {
-		u.cached, u.cachedGen, u.cachedW = snap.cached, snap.cachedGen, snap.cachedW
-		if u.geomGen == geom && u.liveGen == live {
-			u.frame, u.frameGen, u.frameGeom, u.frameLive = out, gen, geom, live
-			u.frameW, u.frameH, u.frameScroll = width, u.height, u.scroll
+	if u.cache.gen == gen {
+		u.cache.storeRows(snap.cache.rows)
+		if u.cache.sameGeneration(gen, geom, live) {
+			u.cache.storeFrame(out, gen, geom, live, width, u.height, u.scroll)
 		}
 	}
 	u.mu.Unlock()
@@ -528,7 +509,7 @@ func (u *uiState) setGeometryLocked(field *int, value int) bool {
 		return false
 	}
 	*field = value
-	u.geomGen++
+	u.cache.invalidate(geometryChanged)
 	return true
 }
 
@@ -648,7 +629,7 @@ func (u *uiState) scrollToTail() {
 
 func (u *uiState) touch() {
 	u.mu.Lock()
-	u.gen++
+	u.cache.invalidate(contentChanged)
 	f := u.invalidate
 	u.mu.Unlock()
 	if f != nil {
@@ -661,7 +642,7 @@ func (u *uiState) touch() {
 // a request in flight does not re-render every turn six times a second.
 func (u *uiState) touchLive() {
 	u.mu.Lock()
-	u.liveGen++
+	u.cache.invalidate(liveChanged)
 	f := u.invalidate
 	u.mu.Unlock()
 	if f != nil {
@@ -673,7 +654,7 @@ func (u *uiState) touchLive() {
 // change that only moves the viewport (a resize or a dock row).
 func (u *uiState) touchGeometry() {
 	u.mu.Lock()
-	u.geomGen++
+	u.cache.invalidate(geometryChanged)
 	f := u.invalidate
 	u.mu.Unlock()
 	if f != nil {
@@ -684,7 +665,7 @@ func (u *uiState) touchGeometry() {
 func (u *uiState) setSize(ctx sdk.Context) {
 	u.mu.Lock()
 	u.width, u.height = ctx.Width(), ctx.Height()
-	u.gen++
+	u.cache.invalidate(contentChanged)
 	u.mu.Unlock()
 }
 
@@ -747,7 +728,7 @@ func (u *uiState) setMeter(seconds time.Duration) {
 }
 
 func (u *uiState) touchLocked() {
-	u.gen++
+	u.cache.invalidate(contentChanged)
 	if u.invalidate != nil {
 		f := u.invalidate
 		go f()
@@ -756,7 +737,7 @@ func (u *uiState) touchLocked() {
 
 // touchGeometryLocked is touchGeometry for a caller that holds u.mu.
 func (u *uiState) touchGeometryLocked() {
-	u.geomGen++
+	u.cache.invalidate(geometryChanged)
 	if u.invalidate != nil {
 		f := u.invalidate
 		go f()
@@ -765,6 +746,12 @@ func (u *uiState) touchGeometryLocked() {
 
 // ---------- input ----------
 
+// moveCursorVertical keeps the old call shape for tests and the input loop;
+// the input module itself takes the width it needs for wrapping.
+func (u *uiState) moveCursorVertical(delta int) {
+	u.promptInput.moveCursorVertical(delta, u.width)
+}
+
 func (u *uiState) handleInput(data string) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -772,6 +759,7 @@ func (u *uiState) handleInput(data string) bool {
 	if strings.HasPrefix(data, "\x1b[200~") && strings.HasSuffix(data, "\x1b[201~") {
 		text := strings.TrimSuffix(strings.TrimPrefix(data, "\x1b[200~"), "\x1b[201~")
 		u.insert(strings.ReplaceAll(text, "\r\n", "\n"))
+		u.scroll = 0
 		u.touchLocked()
 		return false
 	}
@@ -785,101 +773,57 @@ func (u *uiState) handleInput(data string) bool {
 					u.insert(text)
 				}
 				u.submitLocked()
+				u.scroll = 0
 				u.touchLocked()
 				return false
 			}
 		}
 	}
 	switch {
-	case sdktui.MatchesKey(data, sdktui.Key.Escape):
-		if u.running {
+	case sdktui.MatchesKey(data, sdktui.Key.PageUp):
+		u.scrollUp(10)
+		u.touchLocked()
+		return false
+	case sdktui.MatchesKey(data, sdktui.Key.PageDown):
+		u.scrollDown(10)
+		u.touchLocked()
+		return false
+	case sdktui.MatchesKey(data, sdktui.Key.Escape), sdktui.MatchesKey(data, sdktui.Key.Ctrl("c")):
+		// While a request is in flight, both keys stop it instead of
+		// editing the prompt or arming the quit.
+		if u.thread.runningNow() && len(u.input) == 0 {
 			u.ctx.Abort()
 			u.note = "stopped"
-		} else {
-			u.input, u.cursor = nil, 0
+			u.touchLocked()
+			return false
 		}
-	case sdktui.MatchesKey(data, sdktui.Key.Ctrl("c")):
-		if len(u.input) > 0 {
-			u.input, u.cursor = nil, 0
-			u.quitArmed = time.Time{}
-		} else if u.running {
+		if sdktui.MatchesKey(data, sdktui.Key.Escape) && u.thread.runningNow() {
 			u.ctx.Abort()
 			u.note = "stopped"
-		} else if !u.quitArmed.IsZero() && time.Since(u.quitArmed) < 700*time.Millisecond {
-			u.quit = true
-			return true
-		} else {
-			u.quitArmed = time.Now()
-			u.note = "press ctrl+c again to quit"
+			u.touchLocked()
+			return false
 		}
-	case sdktui.MatchesKey(data, sdktui.Key.Ctrl("d")):
-		if len(u.input) == 0 {
-			u.quit = true
-			return true
-		}
-		u.deleteAt()
-	case sdktui.MatchesKey(data, sdktui.Key.Shift(sdktui.Key.Enter)), sdktui.MatchesKey(data, sdktui.Key.Ctrl("j")):
-		u.insert("\n")
-	case sdktui.MatchesKey(data, sdktui.Key.Enter), sdktui.MatchesKey(data, sdktui.Key.Return):
+	}
+	action, handled := u.promptInput.handleKey(data, u.width)
+	if !handled {
+		u.touchLocked()
+		return false
+	}
+	u.scroll = 0
+	switch action {
+	case inputSubmit:
 		u.submitLocked()
 		if u.quit {
 			return true
 		}
-	case sdktui.MatchesKey(data, sdktui.Key.Backspace):
-		if u.cursor > 0 {
-			u.input = append(u.input[:u.cursor-1], u.input[u.cursor:]...)
-			u.cursor--
-		}
-	case sdktui.MatchesKey(data, sdktui.Key.Delete):
-		u.deleteAt()
-	case sdktui.MatchesKey(data, sdktui.Key.Left):
-		if u.cursor > 0 {
-			u.cursor--
-		}
-	case sdktui.MatchesKey(data, sdktui.Key.Right):
-		if u.cursor < len(u.input) {
-			u.cursor++
-		}
-	case sdktui.MatchesKey(data, sdktui.Key.Home), sdktui.MatchesKey(data, sdktui.Key.Ctrl("a")):
-		u.cursor = u.lineStartAt(u.cursor)
-	case sdktui.MatchesKey(data, sdktui.Key.End), sdktui.MatchesKey(data, sdktui.Key.Ctrl("e")):
-		u.cursor = u.lineEndAt(u.cursor)
-	case sdktui.MatchesKey(data, sdktui.Key.Ctrl("u")):
-		start := u.lineStartAt(u.cursor)
-		u.input = append(u.input[:start], u.input[u.cursor:]...)
-		u.cursor = start
-	case sdktui.MatchesKey(data, sdktui.Key.Ctrl("k")):
-		end := u.lineEndAt(u.cursor)
-		u.input = append(u.input[:u.cursor], u.input[end:]...)
-	case sdktui.MatchesKey(data, sdktui.Key.Ctrl("w")):
-		for u.cursor > 0 && unicode.IsSpace(u.input[u.cursor-1]) {
-			u.deleteAt()
-		}
-		for u.cursor > 0 && !unicode.IsSpace(u.input[u.cursor-1]) {
-			u.deleteAt()
-		}
-	case sdktui.MatchesKey(data, sdktui.Key.PageUp):
-		u.scrollUp(10)
-	case sdktui.MatchesKey(data, sdktui.Key.PageDown):
-		u.scrollDown(10)
-	case sdktui.MatchesKey(data, sdktui.Key.Up):
-		if len(u.input) == 0 {
-			u.historyPrev()
-		} else {
-			u.moveCursorVertical(-1)
-		}
-	case sdktui.MatchesKey(data, sdktui.Key.Down):
-		if len(u.input) == 0 {
-			u.historyNext()
-		} else {
-			u.moveCursorVertical(1)
-		}
-	default:
-		if ch, ok := sdktui.DecodePrintableKey(data); ok {
-			u.insert(ch)
-		} else if text, ok := printableChunk(data); ok {
-			u.insert(text)
-		}
+	case inputAbort:
+		u.ctx.Abort()
+		u.note = "stopped"
+	case inputQuit:
+		u.quit = true
+		return true
+	case inputQuitArm:
+		u.note = "press ctrl+c again to quit"
 	}
 	u.touchLocked()
 	return false
@@ -905,80 +849,14 @@ func printableChunk(data string) (string, bool) {
 	return b.String(), true
 }
 
-func (u *uiState) lineStartAt(cursor int) int {
-	cursor = min(cursor, len(u.input))
-	for i := cursor; i > 0; i-- {
-		if u.input[i-1] == '\n' {
-			return i
-		}
-	}
-	return 0
-}
-
-func (u *uiState) lineEndAt(cursor int) int {
-	cursor = min(cursor, len(u.input))
-	for i := cursor; i < len(u.input); i++ {
-		if u.input[i] == '\n' {
-			return i
-		}
-	}
-	return len(u.input)
-}
-
-func (u *uiState) moveCursorVertical(delta int) {
-	width := u.width
-	if width <= 0 {
-		width = 80
-	}
-	rows, cur := u.inputRows(width)
-	target := cur + delta
-	if target < 0 || target >= len(rows) {
-		return
-	}
-	col := sdktui.VisibleWidth(string(u.input[rows[cur].start:u.cursor]))
-	off, w := rows[target].start, 0
-	for off < rows[target].end {
-		cw := sdktui.VisibleWidth(string(u.input[off]))
-		if w+cw > col {
-			break
-		}
-		w += cw
-		off++
-	}
-	u.cursor = off
-}
-
-func (u *uiState) insert(text string) {
-	u.quitArmed = time.Time{}
-	runes := []rune(text)
-	if len(u.input)+len(runes) > uiMaxInput {
-		runes = runes[:max(0, uiMaxInput-len(u.input))]
-	}
-	out := make([]rune, 0, len(u.input)+len(runes))
-	out = append(out, u.input[:u.cursor]...)
-	out = append(out, runes...)
-	out = append(out, u.input[u.cursor:]...)
-	u.input, u.cursor = out, u.cursor+len(runes)
-	u.scroll = 0
-}
-
-func (u *uiState) deleteAt() {
-	if u.cursor < len(u.input) {
-		u.input = append(u.input[:u.cursor], u.input[u.cursor+1:]...)
-	}
-}
-
 func (u *uiState) submitLocked() {
-	text := strings.TrimSpace(string(u.input))
-	if text == "" {
+	text, ok := u.promptInput.take()
+	if !ok {
+		u.scroll = 0
+		u.note = ""
 		return
 	}
-	u.history = append(u.history, text)
-	if len(u.history) > uiMaxHistory {
-		u.history = u.history[len(u.history)-uiMaxHistory:]
-	}
-	u.histIndex = len(u.history)
-	u.input, u.cursor, u.scroll, u.note = nil, 0, 0, ""
+	u.scroll, u.note = 0, ""
 	if text == "/quit" || text == "/exit" {
 		u.quit = true
 		return
@@ -1003,34 +881,6 @@ func (u *uiState) send(text string) {
 }
 
 func boolPtr(v bool) *bool { return &v }
-
-func (u *uiState) historyPrev() {
-	if len(u.history) == 0 {
-		return
-	}
-	if u.histIndex <= 0 || u.histIndex > len(u.history) {
-		u.histIndex = len(u.history)
-	}
-	u.histIndex--
-	u.input = []rune(u.history[u.histIndex])
-	u.cursor = len(u.input)
-	u.scroll = 0
-}
-
-func (u *uiState) historyNext() {
-	if len(u.history) == 0 {
-		return
-	}
-	u.histIndex++
-	if u.histIndex >= len(u.history) {
-		u.histIndex = len(u.history)
-		u.input, u.cursor = nil, 0
-		return
-	}
-	u.input = []rune(u.history[u.histIndex])
-	u.cursor = len(u.input)
-	u.scroll = 0
-}
 
 func (u *uiState) scrollUp(n int) {
 	u.scroll += n
@@ -1062,19 +912,16 @@ func (u *uiState) scrollBy(n int) {
 func (u *uiState) snapshot() *uiState {
 	u.mu.Lock()
 	c := &uiState{
-		thread:     u.thread.snapshot(),
-		gen:        u.gen,
-		geomGen:    u.geomGen,
-		liveGen:    u.liveGen,
-		input:      append([]rune(nil), u.input...),
-		cursor:     u.cursor,
-		scroll:     u.scroll,
-		note:       u.note,
-		flash:      u.flash,
-		flashUntil: u.flashUntil,
-		width:      u.width,
-		height:     u.height,
-		dockRows:   u.dockRows,
+		thread:      u.thread.snapshot(),
+		promptInput: u.promptInput.snapshot(),
+		cache:       u.cache,
+		scroll:      u.scroll,
+		note:        u.note,
+		flash:       u.flash,
+		flashUntil:  u.flashUntil,
+		width:       u.width,
+		height:      u.height,
+		dockRows:    u.dockRows,
 	}
 	u.mu.Unlock()
 	return c
@@ -1107,7 +954,7 @@ func (u *uiState) measureDock(width int) bool {
 	changed := u.dockRows != rows
 	if changed {
 		u.dockRows = rows
-		u.geomGen++
+		u.cache.invalidate(geometryChanged)
 	}
 	u.mu.Unlock()
 	return changed
@@ -1369,84 +1216,16 @@ type uiInputRow struct {
 	start, end int
 }
 
-// inputRows lays the buffer out at width, splitting on newlines and soft
-// wrapping each logical line. It reports the row that holds the cursor.
-func (u *uiState) inputRows(width int) ([]uiInputRow, int) {
-	avail := max(1, width-sdktui.VisibleWidth(uiInputMark))
-	r := u.input
-	cursor := min(u.cursor, len(r))
-	rows := make([]uiInputRow, 0, 8)
-	start, w := 0, 0
-	for i := 0; i < len(r); i++ {
-		if r[i] == '\n' {
-			rows = append(rows, uiInputRow{start, i})
-			start, w = i+1, 0
-			continue
-		}
-		cw := sdktui.VisibleWidth(string(r[i]))
-		if w+cw > avail && i > start {
-			rows = append(rows, uiInputRow{start, i})
-			start, w = i, 0
-		}
-		w += cw
-	}
-	rows = append(rows, uiInputRow{start, len(r)})
-	cur := len(rows) - 1
-	for i := len(rows) - 1; i >= 0; i-- {
-		if rows[i].start <= cursor {
-			cur = i
-			break
-		}
-	}
-	return rows, cur
-}
-
-// inputLines draws the editor. A prompt taller than a few rows scrolls, so the
-// conversation keeps its space; the window follows the cursor.
-func (u *uiState) inputLines(width, height int) []string {
-	prefixW := sdktui.VisibleWidth(uiInputMark)
-	rows, cur := u.inputRows(width)
-	maxRows := max(1, min(len(rows), min(10, max(1, height-3))))
-	first := 0
-	if cur >= maxRows {
-		first = cur - maxRows + 1
-	}
-	if first+maxRows > len(rows) {
-		first = max(0, len(rows)-maxRows)
-	}
-	r := u.input
-	lines := make([]string, 0, maxRows)
-	for i := first; i < first+maxRows; i++ {
-		row := rows[i]
-		mark := uiInputMark
-		if i > first {
-			mark = strings.Repeat(" ", prefixW)
-		}
-		if i != cur {
-			lines = append(lines, truncateLine(mark+string(r[row.start:row.end]), width))
-			continue
-		}
-		before := string(r[row.start:min(u.cursor, row.end)])
-		at, after := " ", ""
-		if u.cursor < row.end {
-			at = string(r[u.cursor])
-			after = string(r[u.cursor+1 : row.end])
-		}
-		lines = append(lines, truncateLine(mark+before+"\x1b[7m"+at+"\x1b[0m"+after, width))
-	}
-	return lines
-}
-
 // transcriptLines draws the turns, notes and receipts. Its result is cached
 // on the Render snapshot: the rows do not change when only the dock height or
 // the scroll offset moves.
 func (u *uiState) transcriptLines(width int) []string {
-	if u.cacheRows && u.cached != nil && u.cachedGen == u.gen && u.cachedW == width {
-		return append([]string(nil), u.cached...)
+	if u.cache.cacheRows && u.cache.rows.lines != nil && u.cache.rows.gen == u.cache.gen && u.cache.rows.w == width {
+		return append([]string(nil), u.cache.rows.lines...)
 	}
 	lines := u.thread.transcriptLines(width)
-	if u.cacheRows {
-		u.cached, u.cachedGen, u.cachedW = lines, u.gen, width
+	if u.cache.cacheRows {
+		u.cache.storeRows(rowsState{lines: lines, gen: u.cache.gen, w: width})
 	}
 	return lines
 }

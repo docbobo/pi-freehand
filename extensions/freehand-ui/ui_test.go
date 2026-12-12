@@ -525,6 +525,7 @@ func TestPlainCodeDetection(t *testing.T) {
 }
 
 func TestMarkdownRendering(t *testing.T) {
+	withHyperlinks(t, false)
 	u := newUIState()
 	text := "## Plan\n\nUse `go test` and **bold** and [docs](https://example.com).\n\n```go\nfmt.Println(\"hi\")\n```\n\n- one\n- two"
 	lines := stripANSI(strings.Join(u.md().markdown(uiBranch, uiPipe, text, 80), "\n"))
@@ -1662,18 +1663,18 @@ func TestHeightOfSurvivesStaleContext(t *testing.T) {
 
 func TestSetLiveHeightInvalidatesFrame(t *testing.T) {
 	u := newUIState()
-	u.height, u.geomGen = 20, 7
+	u.height, u.cache.geom = 20, 7
 	if u.setLiveHeight(20) {
 		t.Fatal("same height reported a change")
 	}
-	if u.geomGen != 7 {
-		t.Fatalf("same height bumped geomGen to %d", u.geomGen)
+	if u.cache.geom != 7 {
+		t.Fatalf("same height bumped geomGen to %d", u.cache.geom)
 	}
 	if !u.setLiveHeight(12) {
 		t.Fatal("a new height was not reported")
 	}
-	if u.height != 12 || u.geomGen != 8 {
-		t.Fatalf("after resize height=%d geomGen=%d, want 12 and 8", u.height, u.geomGen)
+	if u.height != 12 || u.cache.geom != 8 {
+		t.Fatalf("after resize height=%d geomGen=%d, want 12 and 8", u.height, u.cache.geom)
 	}
 }
 

@@ -188,7 +188,7 @@ func BenchmarkOverlayRender(b *testing.B) {
 		{"dock", func(u *uiState) {
 			u.mu.Lock()
 			u.dockRows++
-			u.geomGen++
+			u.cache.invalidate(geometryChanged)
 			u.mu.Unlock()
 		}},
 	} {

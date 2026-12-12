@@ -29,7 +29,7 @@ before searching the tree.
 | Extension | Where | What it provides | Loaded by |
 | --- | --- | --- | --- |
 | `freehand` | `extensions/freehand` | The harness: forced FreeHand prompt, `bash` tool, editable transcript, and the context block. It publishes the footer's figures on PiG's event bus. | every Piglet, and plain `pig` |
-| `freehand-ui` | `extensions/freehand-ui` | The UI: full-screen thread tree, Markdown and command rendering, footer, and the `› ` prompt gutter with placeholder and `@` file completion. `ui.go` is the large one; the README's Files table maps the rest. | all Piglets, via `freehand-base` |
+| `freehand-ui` | `extensions/freehand-ui` | The UI: full-screen thread tree (`thread.go`), Markdown and command rendering, footer, prompt input and gutter. `ui.go` is the host adapter; the README's Files table maps the rest. | all Piglets, via `freehand-base` |
 | `tokyo-night` | `vendor/extensions/tokyo-night` | Embeds the four Tokyo Night theme JSONs, installs missing ones under `<config>/agent/themes/`, restores the selected variant, and adds `/tokyo-night`. The four themes are also declared as resources in `freehand-base.yaml`. | all Piglets, via `freehand-base` |
 | `gc-hooks` | `vendor/extensions/gc-hooks` | Native port of Gas City's `gc-hooks.js`, hook for hook: prime, handoff, injected nudges and unread mail, plus transcript mirroring. | `freehand-gc`, `freehand-opencode` |
 | `opencode-console` | `vendor/extensions/opencode-console` | Connects an OpenCode workspace: model catalogs, instructions, skills, remote MCP servers, policy checks, console watches, and `/opencode-console`. | `freehand-opencode` |
