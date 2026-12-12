@@ -180,7 +180,7 @@ func (u *thread) addUser(text string) {
 }
 
 func (u *thread) addUserLocked(text string) {
-	text = visibleUserText(text)
+	text = skillPrompt(visibleUserText(text))
 	if strings.TrimSpace(text) == "" {
 		return
 	}

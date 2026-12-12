@@ -626,6 +626,51 @@ func TestUserPromptRendersMarkdown(t *testing.T) {
 	}
 }
 
+func TestSkillActivationShowsTheSkillAndTheWords(t *testing.T) {
+	const skill = "\U000f09d1 "
+	block := "<skill name=\"improve-codebase-architecture\" location=\"/repo/.agents/skills/improve-codebase-architecture/SKILL.md\">\n" +
+		"# Codebase Design\n\nLong guidance the person did not write.\n</skill>\n\nSome text I guess"
+	for _, prompt := range []string{
+		block,
+		"/skill:improve-codebase-architecture Some text I guess",
+	} {
+		u := newUIState()
+		u.addUser(prompt)
+		if got := stripANSI(strings.Join(u.userLines(u.turns[0].Prompt, 100), "\n")); !strings.Contains(got, skill+"improve-codebase-architecture Some text I guess") {
+			t.Errorf("prompt %q rendered as:\n%s", prompt, got)
+		} else {
+			for _, unwanted := range []string{"Codebase Design", "Long guidance", "<skill", "/skill:"} {
+				if strings.Contains(got, unwanted) {
+					t.Errorf("prompt %q still shows %q:\n%s", prompt, unwanted, got)
+				}
+			}
+		}
+	}
+
+	// The typed command and the expanded message the session echoes back are
+	// the same activation: one turn, not two bands.
+	u := newUIState()
+	u.addUser("/skill:improve-codebase-architecture Some text I guess")
+	u.addUser(block)
+	if len(u.turns) != 1 {
+		t.Errorf("typed and expanded activation made %d turns", len(u.turns))
+	}
+
+	// A skill with no words after it is the name alone, and a prompt that
+	// merely mentions the tag is left exactly as typed.
+	u = newUIState()
+	u.addUser(block[:strings.Index(block, "\n\nSome text I guess")])
+	if got := stripANSI(strings.Join(u.userLines(u.turns[0].Prompt, 100), "\n")); !strings.Contains(got, skill+"improve-codebase-architecture") {
+		t.Errorf("wordless activation rendered as:\n%s", got)
+	}
+
+	u = newUIState()
+	u.addUser("explain the <skill> tag")
+	if u.turns[0].Prompt != "explain the <skill> tag" {
+		t.Errorf("an ordinary prompt changed: %q", u.turns[0].Prompt)
+	}
+}
+
 func TestLongPromptCutCannotOpenAFence(t *testing.T) {
 	u := newUIState()
 	raw := []string{"line 0", "line 1", "line 2", "line 3", "line 4", "line 5",
@@ -820,6 +865,26 @@ func TestPromptGlyphForGit(t *testing.T) {
 		{"gh release create v0.1.12", "\ue709  "},
 		{"cd /tmp && gh run list", "\ue709  "},
 		{"go test ./...", "\U000f018d  "},
+	}
+	for _, tc := range cases {
+		if got := promptGlyph("bash", tc.command); got != tc.want {
+			t.Errorf("promptGlyph(%q) = %q, want %q", tc.command, got, tc.want)
+		}
+	}
+}
+
+func TestPromptGlyphForSkillLoads(t *testing.T) {
+	const skill = "\U000f09d1  "
+	cases := []struct{ command, want string }{
+		{"cat /repo/.agents/skills/codebase-design/SKILL.md", skill},
+		{"sed -n '1,120p' .agents/skills/codebase-design/SKILL.md", skill},
+		{"cat ~/.freehand/skills/release-notes/SKILL.md", skill},
+		{`rg -n 'read' .agents/skills/codebase-design/SKILL.md`, skill},
+		{"cd .agents/skills/codebase-design && cat SKILL.md", "\U000f0219  "},
+		{"cat .agents/skills/*/SKILL.md", "\U000f0219  "},
+		{"rg -n SKILL.md .agents/skills", "\U000f0349  "},
+		{"echo x >> .agents/skills/codebase-design/SKILL.md", "\U000f018d  "},
+		{"git diff .agents/skills/codebase-design/SKILL.md", "\ue728  "},
 	}
 	for _, tc := range cases {
 		if got := promptGlyph("bash", tc.command); got != tc.want {

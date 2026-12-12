@@ -123,9 +123,11 @@ func scriptFailed(result string) bool {
 // script, whose first line stands in for the whole script. A git command gets
 // its own mark for the subcommand: diff, commit, branch and merge each have
 // one, and every other git subcommand falls back to the plain git mark. The
-// GitHub CLI gets the GitHub mark. The glyph follows the same classification
-// the run summary uses, so a search reads as a search in both places, and git
-// grep keeps the magnifier. Two spaces keep the command off the glyph's edge.
+// GitHub CLI gets the GitHub mark. A command that names a skill's SKILL.md
+// gets a book, so a skill load stands out from the reads and searches around
+// it. Otherwise the glyph follows the same classification the run summary
+// uses, so a search reads as a search in both places, and git grep keeps the
+// magnifier. Two spaces keep the command off the glyph's edge.
 func promptGlyph(name, command string) string {
 	if name == "codemode" {
 		return "  "
@@ -135,6 +137,11 @@ func promptGlyph(name, command string) string {
 	}
 	if glyph, ok := gitGlyph(command); ok {
 		return glyph
+	}
+	// A skill load is a file read, but the one whose whole text becomes
+	// guidance: the book sets it apart from the reads around it.
+	if skillFile(command) {
+		return uiSkillGlyph + "  "
 	}
 	switch commandKind(command) {
 	case "search":
@@ -146,6 +153,39 @@ func promptGlyph(name, command string) string {
 	default:
 		return "󰆍  "
 	}
+}
+
+// uiSkillGlyph is a book: the prompt a command that reads a skill file
+// carries. Skills live as <dir>/skills/<name>/SKILL.md, one file each.
+const uiSkillGlyph = "\U000f09d1"
+
+// skillFile reports whether a shell line names a skill's SKILL.md, in the
+// Agent Skills layout: <dir>/skills/<name>/SKILL.md. The match is on whole
+// words, with quotes trimmed, so a search of the skills tree, a heredoc that
+// mentions the layout, a glob over every skill and a write to one do not read
+// as a load.
+func skillFile(command string) bool {
+	if !strings.Contains(command, "SKILL.md") {
+		return false
+	}
+	if writePattern.MatchString(command) {
+		return false
+	}
+	for _, word := range strings.Fields(command) {
+		word = strings.Trim(word, "\"';")
+		if strings.ContainsAny(word, "*?[") || !strings.HasSuffix(word, "/SKILL.md") {
+			continue
+		}
+		dir := strings.TrimSuffix(word, "/SKILL.md")
+		i := strings.LastIndexByte(dir, '/')
+		if i < 0 {
+			continue
+		}
+		if dir = dir[:i]; dir == "skills" || strings.HasSuffix(dir, "/skills") {
+			return true
+		}
+	}
+	return false
 }
 
 // gitGlyph is the prompt a git command line carries. git grep is a search, not
