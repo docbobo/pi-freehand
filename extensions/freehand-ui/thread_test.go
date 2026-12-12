@@ -104,3 +104,28 @@ func TestProvisionalTurnSurvivesAnotherRunsEnd(t *testing.T) {
 		t.Fatalf("turns = %+v, want the host message to settle the second turn", u.turns)
 	}
 }
+
+func TestInputSubmittedPaintsOnlyFreshUserInput(t *testing.T) {
+	cases := []struct {
+		name, text, source, behavior string
+		want                         bool
+	}{
+		{"typed prompt", "Hi", "interactive", "", true},
+		{"remote prompt", "Hi", "rpc", "", true},
+		{"while running", "Hi", "interactive", "followUp", false},
+		{"sent by an extension", "Hi", "extension", "", false},
+		{"empty", "  ", "interactive", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			u := newUIState()
+			if got := u.inputSubmitted(tc.text, tc.source, tc.behavior); got != tc.want {
+				t.Fatalf("inputSubmitted() = %v, want %v", got, tc.want)
+			}
+			painted := len(u.turns) > 0 && u.turns[0].Provisional
+			if painted != tc.want {
+				t.Fatalf("painted = %v, want %v", painted, tc.want)
+			}
+		})
+	}
+}

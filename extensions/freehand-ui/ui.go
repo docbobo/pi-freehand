@@ -658,6 +658,22 @@ func (u *uiState) setSize(ctx sdk.Context) {
 	u.mu.Unlock()
 }
 
+// inputSubmitted paints a prompt the host has taken, before its user message
+// exists. A prompt submitted while a run is busy is a steer or follow-up whose
+// turn starts later, and one an extension sends is not the person typing, so
+// neither is painted here.
+func (u *uiState) inputSubmitted(text, source, behavior string) bool {
+	if behavior != "" || (source != "interactive" && source != "rpc") {
+		return false
+	}
+	if strings.TrimSpace(text) == "" {
+		return false
+	}
+	u.thread.submittedPrompt(text)
+	u.touch()
+	return true
+}
+
 func (u *uiState) agentStart() {
 	u.thread.startRun()
 	u.mu.Lock()

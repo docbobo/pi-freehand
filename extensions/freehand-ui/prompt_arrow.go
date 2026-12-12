@@ -42,9 +42,6 @@ type promptArrowEditor struct {
 	completion *completion
 	text       string
 	known      bool
-	// submitted is told the prompt when Enter submits it, before the host has
-	// run the request. It paints the turn without waiting for the user message.
-	submitted func(string)
 }
 
 func (e *promptArrowEditor) Render(width int) ([]string, error) {
@@ -112,7 +109,6 @@ func (e *promptArrowEditor) HandleInput(data string) error {
 			return nil
 		}
 	}
-	e.reportSubmit(data)
 	if err := e.Editor.HandleInput(data); err != nil {
 		return err
 	}
@@ -143,55 +139,6 @@ func (e *promptArrowEditor) mayNeedCompletion(data string) bool {
 	}
 	r := runes[0]
 	return r == '@' || r < ' ' || r == 0x7f
-}
-
-// reportSubmit tells the overlay about a prompt Enter is about to send, so the
-// turn is painted without waiting for the host's user message.
-func (e *promptArrowEditor) reportSubmit(data string) {
-	if e.submitted == nil {
-		return
-	}
-	var text string
-	switch {
-	case e.isSubmit(data):
-		text = e.currentText()
-	case !strings.HasPrefix(data, "\x1b") && len(data) > 1 && (data[len(data)-1] == '\r' || data[len(data)-1] == '\n'):
-		// A fast reader can hand the prompt and its Enter over as one chunk.
-		text = e.currentText() + strings.TrimSuffix(data[:len(data)-1], "\r")
-	default:
-		return
-	}
-	text = strings.TrimSpace(text)
-	// The host answers a command itself, without a user message to paint its
-	// turn, so only a skill activation (which does become a message) is shown.
-	if text == "" || (strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "/skill:")) {
-		return
-	}
-	e.submitted(text)
-}
-
-// isSubmit reports the key that sends the prompt. Shift+Enter and Ctrl+J open a
-// new line instead, and an open completion list consumes Enter before this.
-func (e *promptArrowEditor) isSubmit(data string) bool {
-	if tui.MatchesKey(data, tui.Key.Shift(tui.Key.Enter)) || tui.MatchesKey(data, tui.Key.Ctrl("j")) {
-		return false
-	}
-	return tui.MatchesKey(data, tui.Key.Enter) || tui.MatchesKey(data, tui.Key.Return)
-}
-
-// currentText reads the editor text. A submit is one round trip and needs the
-// whole text: the cache only tracks that the editor is empty, so it goes stale
-// as soon as more than one plain key arrives.
-func (e *promptArrowEditor) currentText() string {
-	if e.Editor == nil {
-		return e.text
-	}
-	text, err := e.Editor.GetText()
-	if err != nil {
-		return e.text
-	}
-	e.remember(text)
-	return text
 }
 
 // empty reports the last known text. GetText is a host round trip, so it is
@@ -355,7 +302,7 @@ func (e *promptArrowEditor) HandleMouse(event sdk.EditorMouseEvent) error {
 // registerPromptArrow gives the host editor the "› " gutter, its placeholder
 // and "@" file completion. FreeHand's full-screen thread leaves the editor in
 // place, so both faces of the UI share one extension.
-func registerPromptArrow(e *sdk.Extension, submitted func(string)) {
+func registerPromptArrow(e *sdk.Extension) {
 	e.OnSessionStart(func(ctx sdk.Context, _ map[string]any) (any, error) {
 		if ctx.Mode() != "tui" {
 			return nil, nil
@@ -363,7 +310,7 @@ func registerPromptArrow(e *sdk.Extension, submitted func(string)) {
 		theme := ctx.UITheme()
 		cwd := ctx.Cwd()
 		if err := ctx.SetEditorComponent(func(base *sdk.Editor) sdk.EditorComponent {
-			return &promptArrowEditor{Editor: base, theme: theme, cwd: cwd, submitted: submitted}
+			return &promptArrowEditor{Editor: base, theme: theme, cwd: cwd}
 		}); err != nil {
 			return nil, err
 		}

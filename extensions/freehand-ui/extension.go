@@ -144,16 +144,25 @@ func Extension() *sdk.Extension {
 		return nil, nil
 	})
 
-	registerPromptArrow(e, func(text string) {
-		// A prompt sent while a run is busy is a follow-up the host starts
-		// later; painting it now would put its turn before the run's output.
-		if u := host.get(); u != nil && !u.thread.runningNow() {
-			u.thread.submittedPrompt(text)
-			u.touch()
-		}
-	})
+	registerPromptArrow(e)
 	registerUIEvents(e, host)
+	registerInputEvent(e, host)
 	return e
+}
+
+// registerInputEvent paints the user's prompt when the host takes a
+// submission. The user message itself is reported only after
+// before_agent_start has run — model setup, extension hooks and context
+// capture — which can take seconds on a slow provider, and the editor's Enter
+// cannot see the command an autocomplete selection resolves to. The input
+// event carries the resolved text at submit time.
+func registerInputEvent(e *sdk.Extension, host *uiHost) {
+	e.OnEvent(sdk.EventInput, func(_ sdk.Context, data map[string]any) (any, error) {
+		if u := host.get(); u != nil {
+			u.inputSubmitted(stringValue(data["text"]), stringValue(data["source"]), stringValue(data["streamingBehavior"]))
+		}
+		return nil, nil // let the agent take the input
+	})
 }
 
 // applyHUD records the harness's running totals for the footer.
