@@ -74,9 +74,9 @@ Set `OWNER` and `REPO` to the repository that published them. With PiG 0.9.5:
 
 ```sh
 OWNER=your-org REPO=pig-freehand
-curl -fsSLO "https://raw.githubusercontent.com/$OWNER/$REPO/v0.1.14/freehand-signing-key.pub"
+curl -fsSLO "https://raw.githubusercontent.com/$OWNER/$REPO/v0.1.15/freehand-signing-key.pub"
 pig piglet trust add ./freehand-signing-key.pub
-pig piglet pull "github:$OWNER/$REPO/freehand-gc@0.1.14"
+pig piglet pull "github:$OWNER/$REPO/freehand-gc@0.1.15"
 ```
 
 Use `freehand` or `freehand-opencode` in place of `freehand-gc` for the other
@@ -484,18 +484,18 @@ For a digest that only changes when the Piglet's inputs change, use the
 extensions, and is recorded inside the binary. `pig piglet verify` also prints
 the per-extension component hashes.
 
-### Publish 0.1.14
+### Publish 0.1.15
 
 `freehand.yaml`, `freehand-gc.yaml` and `freehand-opencode.yaml` each set
-`release.version: 0.1.14` and extend `freehand-base.yaml`. The checked-in release
+`release.version: 0.1.15` and extend `freehand-base.yaml`. The checked-in release
 workflow builds `linux/amd64`, `linux/arm64` and `darwin/arm64` binaries for all
 three on native runners, attests them, and publishes three prefixed releases at
-the same commit when the umbrella tag `v0.1.14` is pushed:
+the same commit when the umbrella tag `v0.1.15` is pushed:
 
 ```text
-freehand/v0.1.14
-freehand-gc/v0.1.14
-freehand-opencode/v0.1.14
+freehand/v0.1.15
+freehand-gc/v0.1.15
+freehand-opencode/v0.1.15
 ```
 
 The signing key's public half is `freehand-signing-key.pub`; the private half is
@@ -504,8 +504,8 @@ the `PIGLET_SIGNING_KEY` repository secret (and `~/.pig/freehand.key` locally).
 ```sh
 OWNER=your-org REPO=pig-freehand
 gh secret set PIGLET_SIGNING_KEY -R "$OWNER/$REPO" < ~/.pig/freehand.key
-git tag v0.1.14
-git push origin v0.1.14
+git tag v0.1.15
+git push origin v0.1.15
 ```
 
 A local dry run plans one release without uploading anything:
@@ -520,9 +520,9 @@ Install one of them on another machine with PiG 0.9.5:
 
 ```sh
 OWNER=your-org REPO=pig-freehand
-curl -fsSLO "https://raw.githubusercontent.com/$OWNER/$REPO/v0.1.14/freehand-signing-key.pub"
+curl -fsSLO "https://raw.githubusercontent.com/$OWNER/$REPO/v0.1.15/freehand-signing-key.pub"
 pig piglet trust add ./freehand-signing-key.pub
-pig piglet pull "github:$OWNER/$REPO/freehand-gc@0.1.14"
+pig piglet pull "github:$OWNER/$REPO/freehand-gc@0.1.15"
 ```
 
 Use `freehand` or `freehand-opencode` in place of `freehand-gc` for the other
