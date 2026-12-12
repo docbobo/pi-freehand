@@ -251,16 +251,3 @@ func skillsFromMaps(skills []map[string]any) []sdk.SystemPromptSkill {
 	}
 	return out
 }
-
-// visibleUserText is what the thread shows for a user message: FreeHand's
-// context block belongs to the model, not to the person's prompt.
-func visibleUserText(text string) string {
-	if !strings.HasPrefix(text, "<context>") {
-		return text
-	}
-	end := strings.Index(text, "</context>")
-	if end < 0 {
-		return text
-	}
-	return strings.TrimSpace(text[end+len("</context>"):])
-}

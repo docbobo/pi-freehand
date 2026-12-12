@@ -2,6 +2,7 @@ package freehandui
 
 import (
 	"encoding/json"
+	wire "example.com/freehand-transcript"
 	"fmt"
 	"math"
 	"strconv"
@@ -182,7 +183,7 @@ func (u *thread) addUser(text string) {
 }
 
 func (u *thread) addUserLocked(text string) {
-	text = skillPrompt(visibleUserText(text))
+	text = skillPrompt(wire.VisibleUserText(text))
 	if strings.TrimSpace(text) == "" {
 		return
 	}
@@ -220,7 +221,7 @@ func (u *thread) addUserLocked(text string) {
 func (u *thread) submittedPrompt(text string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	text = strings.TrimSpace(skillPrompt(visibleUserText(text)))
+	text = strings.TrimSpace(skillPrompt(wire.VisibleUserText(text)))
 	if text == "" {
 		return
 	}
@@ -379,7 +380,7 @@ func (u *thread) toolStart(id, name, command, cwd string, timeout float64, hasTi
 	defer u.mu.Unlock()
 	st := u.tools[id]
 	st.Name, st.Started = name, time.Now()
-	st.Done, st.Error = false, false
+	st.Done, st.Error, st.Partial = false, false, ""
 	st.Command = command
 	st.Cwd = cwd
 	if hasTimeout {
@@ -390,6 +391,22 @@ func (u *thread) toolStart(id, name, command, cwd string, timeout float64, hasTi
 	u.phase = "tool"
 }
 
+// toolUpdate keeps the tail a running tool streamed. The final result replaces
+// it, so an update that arrives after the call ended is ignored.
+func (u *thread) toolUpdate(id, output string) {
+	if id == "" || output == "" {
+		return
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	st, ok := u.tools[id]
+	if !ok || st.Done {
+		return
+	}
+	st.Partial = output
+	u.tools[id] = st
+}
+
 func (u *thread) toolEnd(id string, isError bool, duration time.Duration, output string) {
 	if id == "" {
 		return
@@ -398,6 +415,7 @@ func (u *thread) toolEnd(id string, isError bool, duration time.Duration, output
 	defer u.mu.Unlock()
 	st := u.tools[id]
 	st.Done, st.Error, st.Duration = true, isError, duration
+	st.Partial = ""
 	if output != "" {
 		st.Result = output
 	}
@@ -426,6 +444,10 @@ func (u *thread) replaceFromLines(lines []string) {
 			continue
 		}
 		var entry map[string]any
+		if _, err := wire.Decode(line); err != nil {
+			u.addNoteLocked("a transcript line could not be read: " + err.Error())
+			continue
+		}
 		if jsonUnmarshal(line, &entry) != nil {
 			continue
 		}
@@ -493,10 +515,9 @@ func (u *thread) doing() string {
 }
 
 // activityLines draw the live end of the thread: a breathing dot and what the
-// model is doing, for how long, and — as in FreeHand's input area — the
-// command under way with its own clock beneath it. FreeHand keeps this block in
-// the input area; here it is the last part of the transcript, above the host's
-// editor.
+// model is doing, for how long, and how to interrupt it. The command under way
+// already has a row on the thread, with its own clock and the tail of what it
+// has written, so the activity line does not repeat it.
 func (u *thread) activityLines(width int) []string {
 	if !u.running {
 		return nil
@@ -515,24 +536,7 @@ func (u *thread) activityLines(width int) []string {
 	if tail := " · esc to interrupt"; sdktui.VisibleWidth(head)+len(trail)+len(tail)+1 <= width {
 		trail += tail
 	}
-	lines := []string{u.md().mark(uiActivity), truncateLine(head+u.theme.Fg("dim", trail), width)}
-	// Keep the command row even while there is no command: FreeHand's label
-	// then stays put when thinking turns into running and back, instead of
-	// moving up and down a row every time.
-	command := ""
-	if st, ok := u.tools[u.activeTool]; ok && !st.Done && isCommandTool(st.Name) && st.Command != "" {
-		shown, _ := st.display(u.cwd)
-		clock := " · " + uiTimerGlyph + " " + formatTook(time.Since(st.Started))
-		if where := st.workingDir(u.cwd); where != "" {
-			clock += " · " + uiCwdGlyph + "  " + where
-		}
-		glyph := promptGlyph(st.Name, shown)
-		room := max(12, width-sdktui.VisibleWidth(uiPipe)-sdktui.VisibleWidth(glyph)-sdktui.VisibleWidth(clock))
-		first := strings.SplitN(shown, "\n", 2)[0]
-		command = u.md().mark(uiPipe) + u.theme.Fg("accent", glyph) +
-			truncateLine(cleanText(first), room) + u.theme.Fg("dim", clock)
-	}
-	return append(lines, command)
+	return []string{u.md().mark(uiActivity), truncateLine(head+u.theme.Fg("dim", trail), width)}
 }
 
 // shimmer lights a moving band of the doing word, the way FreeHand's activity
@@ -876,7 +880,8 @@ func (u *thread) otherToolDetail(call uiBlock, width int) []string {
 // codemode script. With *failed* it is a failure, showing the end of its
 // output. Otherwise *mode* decides how much of the command follows: the first
 // mode keeps its later lines folded, the commands mode unfolds them, and the
-// output mode adds the response.
+// output mode adds the response. Until the output mode draws the whole response,
+// the last three lines of what the command has written stay under it.
 func (u *thread) commandDetail(call uiBlock, failed bool, mode uiDetail, width int) []string {
 	st := u.tools[call.ID]
 	if st.Name == "" {
@@ -966,6 +971,13 @@ func (u *thread) commandDetail(call uiBlock, failed bool, mode uiDetail, width i
 	if metaText != "" {
 		indent := u.md().mark(lead + "   ")
 		out = append(out, u.md().wrapStyled(indent, indent, metaText, width)...)
+	}
+	// A running command shows the last three lines it has streamed, so the
+	// thread shows what it is doing without expanding the run. Once it ends,
+	// the output belongs to the modes that draw it: the fold hides it and the
+	// output mode shows all of it.
+	if !failed && !st.Done {
+		out = append(out, u.outputLines(st.tail(3), "", uiIndent, width)...)
 	}
 	if failed || mode == detailOutput {
 		var all []string

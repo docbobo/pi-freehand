@@ -1,6 +1,7 @@
 package freehand
 
 import (
+	wire "example.com/freehand-transcript"
 	"strings"
 	"testing"
 	"time"
@@ -131,11 +132,11 @@ func TestPrependContextToTextAndParts(t *testing.T) {
 }
 
 func TestVisibleUserTextStripsContext(t *testing.T) {
-	got := visibleUserText("<context>\n<environment>\n</environment>\n</context>\n\nFix the parser.\n")
+	got := wire.VisibleUserText("<context>\n<environment>\n</environment>\n</context>\n\nFix the parser.\n")
 	if got != "Fix the parser." {
 		t.Fatalf("visibleUserText = %q", got)
 	}
-	if got := visibleUserText("plain prompt"); got != "plain prompt" {
+	if got := wire.VisibleUserText("plain prompt"); got != "plain prompt" {
 		t.Fatalf("visibleUserText = %q", got)
 	}
 }

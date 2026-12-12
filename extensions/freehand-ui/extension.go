@@ -67,8 +67,7 @@ func Extension() *sdk.Extension {
 		if u == nil {
 			return nil
 		}
-		u.addNote(stringValue(data))
-		u.touch()
+		u.applyNote(stringValue(data))
 		return nil
 	})
 
@@ -85,22 +84,6 @@ func Extension() *sdk.Extension {
 		// turn.
 		_ = ctx.Events().Emit(hudRequestChannel, nil)
 		return nil, nil
-	})
-
-	// PageUp/PageDown are extension shortcuts, not raw terminal listeners:
-	// PiG handles the alternate screen's viewport keys before raw listeners,
-	// so PageUp would otherwise scroll PiG's transcript and expose its UI.
-	e.Shortcut("pageUp", "Scroll the FreeHand transcript up", func(sdk.Context) error {
-		if u := host.get(); u != nil {
-			u.scrollBy(10)
-		}
-		return nil
-	})
-	e.Shortcut("pageDown", "Scroll the FreeHand transcript down", func(sdk.Context) error {
-		if u := host.get(); u != nil {
-			u.scrollBy(-10)
-		}
-		return nil
 	})
 
 	e.OnEvent(sdk.EventSessionTree, func(_ sdk.Context, _ map[string]any) (any, error) {

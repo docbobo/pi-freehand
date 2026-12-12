@@ -1,6 +1,7 @@
 package freehandui
 
 import (
+	wire "example.com/freehand-transcript"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -9,14 +10,17 @@ import (
 )
 
 // commandRun is one shell command or codemode script on the thread: what the
-// model asked to run, where it ran, and how it ended. The thread and the live
-// activity line both ask the run for these answers instead of decoding the
-// tool result and the command line in their own ways.
+// model asked to run, where it ran, and how it ended. The thread asks the run
+// for these answers instead of decoding the tool result and the command line
+// in its own ways.
 type commandRun struct {
-	Name       string
-	Command    string
-	Cwd        string
-	Result     string
+	Name    string
+	Command string
+	Cwd     string
+	Result  string
+	// Partial is the tail a running tool has streamed so far. It is shown under
+	// the command while the run is still going; Result replaces it at the end.
+	Partial    string
 	Timeout    float64
 	HasTimeout bool
 	Done       bool
@@ -58,11 +62,29 @@ func (r commandRun) display(session string) (string, string) {
 }
 
 // workingDir is the directory the row names, or empty when it is the session
-// directory. The live activity line asks only this, so it does not parse the
-// result on every frame.
+// directory.
 func (r commandRun) workingDir(session string) string {
 	_, cwd := r.display(session)
 	return shownCwd(session, cwd)
+}
+
+// tail is the last lines of the run's output, for the preview under a command
+// whose output is otherwise folded away. While the run is going it is what the
+// tool has streamed; once it is done it is the end of the final output.
+func (r commandRun) tail(limit int) []string {
+	body := r.Partial
+	if r.Done {
+		body, _, _ = r.parts()
+	}
+	body = strings.TrimRight(cleanText(body), "\n")
+	if strings.TrimSpace(body) == "" {
+		return nil
+	}
+	lines := strings.Split(body, "\n")
+	if len(lines) > limit {
+		lines = lines[len(lines)-limit:]
+	}
+	return lines
 }
 
 // parts is the run's output, whether it succeeded, and the status the tool put
@@ -74,8 +96,8 @@ func (r commandRun) parts() (body string, ok bool, status string) {
 	return bashParts(r.Result)
 }
 
-// meta derives every piece of a run's metadata once. The activity line takes
-// the clock and cwd; the detail ladder adds the ending, timeout and failure.
+// meta derives every piece of a run's metadata once: the clock, the ending,
+// the timeout and the cwd outside the session.
 func (r commandRun) meta(session string) commandMeta {
 	_, ok, status := r.parts()
 	took, ending := "", ""
@@ -309,7 +331,7 @@ func commandStatusParts(status string) (took, ending string) {
 // shownCwd it is called once per command on every frame, so it compares paths
 // and does not stat them.
 func shownCommand(session, requested, command string) (string, string) {
-	target, rest, ok := splitCdPrefix(command)
+	target, rest, ok := wire.SplitCdPrefix(command)
 	if !ok {
 		return command, requested
 	}

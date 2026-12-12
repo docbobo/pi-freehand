@@ -140,3 +140,67 @@ func TestNativePromptSkipsCustomOverlays(t *testing.T) {
 		t.Error("a custom prompt (this overlay) must not hide itself")
 	}
 }
+
+func TestActivityLineDoesNotRepeatTheRunningCommand(t *testing.T) {
+	u := newUIState()
+	u.thread.running = true
+	u.thread.runStart = time.Now()
+	u.thread.phase = "tool"
+	u.thread.activeTool = "t"
+	u.thread.tools["t"] = commandRun{Name: "bash", Command: "python3 report.py", Started: time.Now()}
+
+	lines := u.activityLines(100)
+	if len(lines) != 2 {
+		t.Fatalf("activityLines = %d rows, want the mark and the activity line:\n%s", len(lines), stripANSI(strings.Join(lines, "\n")))
+	}
+	got := stripANSI(strings.Join(lines, "\n"))
+	if strings.Contains(got, "python3") {
+		t.Fatalf("activity line repeats the command row:\n%s", got)
+	}
+	if !strings.Contains(got, "Running") {
+		t.Fatalf("activity line lost what the model is doing:\n%s", got)
+	}
+}
+
+func TestCommandDetailPreviewsOnlyTheRunningOutput(t *testing.T) {
+	u := newUIState()
+	u.toolStart("t", "bash", "python3 report.py", "", 0, false)
+	u.toolUpdate("t", "one\ntwo\nthree\nfour")
+	call := uiBlock{Kind: "toolCall", ID: "t", Name: "bash", Args: map[string]any{"command": "python3 report.py"}}
+
+	lines := u.commandDetail(call, false, detailFirst, 100)
+	got := stripANSI(strings.Join(lines, "\n"))
+	for _, want := range []string{"two", "three", "four"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("running command lost output line %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "one") {
+		t.Errorf("running command shows more than its last three lines:\n%s", got)
+	}
+
+	u.toolEnd("t", false, 2*time.Second, "one\ntwo\nthree\nfour\n[exit 0, 2.0s]")
+	lines = u.commandDetail(call, false, detailFirst, 100)
+	got = stripANSI(strings.Join(lines, "\n"))
+	for _, gone := range []string{"one", "two", "three", "four"} {
+		if strings.Contains(got, gone) {
+			t.Errorf("finished command still shows output line %q:\n%s", gone, got)
+		}
+	}
+	if !strings.Contains(got, "python3 report.py") {
+		t.Errorf("finished command lost its row:\n%s", got)
+	}
+}
+
+func TestCommandDetailDoesNotDuplicateOutputInOutputMode(t *testing.T) {
+	u := newUIState()
+	u.toolStart("t", "bash", "report.sh", "", 0, false)
+	u.toolEnd("t", false, time.Second, "one\ntwo\nthree\nfour\n[exit 0, 1.0s]")
+	call := uiBlock{Kind: "toolCall", ID: "t", Name: "bash", Args: map[string]any{"command": "report.sh"}}
+
+	lines := u.commandDetail(call, false, detailOutput, 100)
+	got := stripANSI(strings.Join(lines, "\n"))
+	if strings.Count(got, "four") != 1 {
+		t.Fatalf("output mode repeated the tail:\n%s", got)
+	}
+}

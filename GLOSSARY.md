@@ -12,6 +12,10 @@ _Avoid_: backend, core, engine
 The editable conversation file the model may rewrite, and the in-memory version of it that is sent to the provider.
 _Avoid_: history, log, session file
 
+**Transcript format**:
+The JSONL shape of one **Transcript** line: its id, role, content and the custom or tool-result fields the thread reads. It lives in one module, shared by the harness writer and the thread reader.
+_Avoid_: schema, file format, wire format
+
 **Thread**:
 The conversation as it is drawn: turns of prompts and replies, streamed text, command runs and their folded output.
 _Avoid_: transcript (when the drawn form is meant), conversation view

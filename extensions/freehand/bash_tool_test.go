@@ -1,6 +1,7 @@
 package freehand
 
 import (
+	wire "example.com/freehand-transcript"
 	"io"
 	"os"
 	"path/filepath"
@@ -131,9 +132,9 @@ func TestSplitCdPrefix(t *testing.T) {
 		{"cd /tmp && printf 'a && b'", "/tmp", "printf 'a && b'"},
 	}
 	for _, test := range accepted {
-		directory, rest, ok := splitCdPrefix(test.command)
+		directory, rest, ok := wire.SplitCdPrefix(test.command)
 		if !ok || directory != test.directory || rest != test.rest {
-			t.Errorf("splitCdPrefix(%q) = %q, %q, %v; want %q, %q, true",
+			t.Errorf("wire.SplitCdPrefix(%q) = %q, %q, %v; want %q, %q, true",
 				test.command, directory, rest, ok, test.directory, test.rest)
 		}
 	}
@@ -157,8 +158,8 @@ func TestSplitCdPrefix(t *testing.T) {
 		"echo cd /tmp && ls",
 	}
 	for _, command := range rejected {
-		if directory, rest, ok := splitCdPrefix(command); ok {
-			t.Errorf("splitCdPrefix(%q) = %q, %q, true; want translation refused",
+		if directory, rest, ok := wire.SplitCdPrefix(command); ok {
+			t.Errorf("wire.SplitCdPrefix(%q) = %q, %q, true; want translation refused",
 				command, directory, rest)
 		}
 	}
@@ -252,5 +253,47 @@ func TestResolvedCdPrefixKeepsTheLogicalDirectory(t *testing.T) {
 	output, code, _, _ = runBashCommand(directory, command, previous, 5*time.Second, nil)
 	if code != 0 || strings.TrimSpace(output) != session {
 		t.Fatalf("pwd after cd .. = %q, code %d; want %q", output, code, session)
+	}
+}
+
+func TestOutputTailKeepsTheLastLines(t *testing.T) {
+	if got := outputTail("one\ntwo\nthree\nfour\n", 3); got != "two\nthree\nfour" {
+		t.Fatalf("outputTail = %q, want the last three lines", got)
+	}
+	if got := outputTail("one\n", 3); got != "one" {
+		t.Fatalf("outputTail short = %q", got)
+	}
+	if got := outputTail("", 3); got != "" {
+		t.Fatalf("outputTail empty = %q", got)
+	}
+}
+
+func TestRunBashCommandStreamsTheTail(t *testing.T) {
+	updates := make(chan string, 8)
+	done := make(chan struct{})
+	var code int
+	var killed bool
+	go func() {
+		defer close(done)
+		_, code, killed, _ = runBashCommandWithUpdates(t.TempDir(),
+			"printf 'one\\ntwo\\nthree\\nfour\\n'; sleep 0.6", "", 5*time.Second, nil,
+			func(tail string) {
+				select {
+				case updates <- tail:
+				default:
+				}
+			})
+	}()
+	select {
+	case got := <-updates:
+		if got != "two\nthree\nfour" {
+			t.Fatalf("streamed tail = %q, want the last three lines", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no streamed tail before the command finished")
+	}
+	<-done
+	if code != 0 || killed {
+		t.Fatalf("command ended code %d, killed %v", code, killed)
 	}
 }

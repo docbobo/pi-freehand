@@ -250,11 +250,19 @@ func (m markdownRenderer) markdownBlock(first, rest, text string, width int, pro
 					break
 				}
 			}
+			// As Pi draws them: the fences in mdCodeBlockBorder, with the
+			// language on the opener, and the highlighted lines indented by
+			// the code-block indent (two spaces by default).
+			emit(line, m.theme.Fg("mdCodeBlockBorder", "```"+lang), 0)
 			code := strings.Join(raw[start:i], "\n")
-			if code != "" {
-				for _, highlighted := range highlightCode(code, lang, m.theme) {
-					emit(line, highlighted, 0)
-				}
+			for _, highlighted := range highlightCode(code, lang, m.theme) {
+				emit(line, "  "+highlighted, 0)
+			}
+			emit(line, m.theme.Fg("mdCodeBlockBorder", "```"), 0)
+			// Pi leaves a blank row after a code block unless the next
+			// token is already spacing.
+			if i+1 < len(raw) && strings.TrimSpace(raw[i+1]) != "" {
+				out = append(out, m.mark(rest))
 			}
 			continue
 		}

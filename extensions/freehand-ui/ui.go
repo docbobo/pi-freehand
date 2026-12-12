@@ -108,7 +108,7 @@ type uiState struct {
 	mu sync.Mutex
 	*thread
 	*promptInput
-	cache frameCache
+	viewport
 
 	ctx sdk.Context
 
@@ -124,8 +124,6 @@ type uiState struct {
 	flash      string
 	flashUntil time.Time
 	spinStop   chan struct{}
-	scroll     int
-	maxScroll  int
 	quit       bool
 	closed     bool
 	invalidate func()
@@ -134,8 +132,6 @@ type uiState struct {
 	unsubInput func()
 	unsubTheme func()
 	width      int
-	height     int
-	dock       dock
 	dockTimer  *time.Timer
 	wheelTimer *time.Timer
 	wheelDelta int
@@ -163,7 +159,7 @@ type uiState struct {
 func newUIState() *uiState {
 	// Until the host reports an editor, assume its one-row form: top border,
 	// the input row, bottom border and footer.
-	return &uiState{thread: &thread{tools: map[string]commandRun{}}, promptInput: &promptInput{}, dock: dock{rows: 4}}
+	return &uiState{thread: &thread{tools: map[string]commandRun{}}, promptInput: &promptInput{}, viewport: viewport{dock: dock{rows: 4}}}
 }
 
 // syncThinkingSetting reads PiG's hideThinkingBlock setting once, when the
@@ -224,7 +220,10 @@ func (u *uiState) start(ctx sdk.Context) {
 		u.unsubWidth = unsub
 	}
 	// The overlay does not capture the keyboard, so PiG's editor keeps typing,
-	// Enter, history and paste. Only the scroll keys are taken here.
+	// Enter, history and paste. Only the scroll keys are taken here. They are
+	// raw terminal input rather than extension shortcuts: a shortcut on a
+	// built-in key such as PageUp is reported as an extension conflict on
+	// every startup.
 	if unsub, err := ctx.OnTerminalInput(func(data string) sdk.TerminalInputResult {
 		// Raw listeners receive Kitty key releases too. Acting on one runs
 		// the shortcut twice: ctrl+o flips back to its old state, a page key
@@ -420,7 +419,7 @@ func (c *overlayComponent) Render(width int) []string {
 	// call, which renders must not make: the host waits for this frame.
 	u.refreshLiveHeight()
 	u.mu.Lock()
-	ticket, out, cached := u.cache.begin(width, u.height, u.scroll)
+	ticket, out, cached := u.viewport.begin(width)
 	u.mu.Unlock()
 	if cached {
 		return out
@@ -433,7 +432,7 @@ func (c *overlayComponent) Render(width int) []string {
 	u.mu.Lock()
 	// The cache clamps the offset into the frame it just built: content can
 	// shrink under the viewport (folding a command, a new layout).
-	u.scroll = u.cache.finish(ticket, snap.cache, width, u.height, u.scroll, out, snap.maxScroll)
+	u.viewport.finish(ticket, snap.cache, width, out, snap.maxScroll)
 	u.mu.Unlock()
 	return out
 }
@@ -478,11 +477,7 @@ func (u *uiState) setDockRows(rows int) bool {
 
 // reportDockLocked stores the host's dock height. Caller holds u.mu.
 func (u *uiState) reportDockLocked(rows int) bool {
-	_, changed := u.dock.report(rows)
-	if changed {
-		u.cache.invalidate(geometryChanged)
-	}
-	return changed
+	return u.viewport.setDockRows(rows)
 }
 
 // heightOf reads the host height without letting a stale context, such as one
@@ -497,18 +492,7 @@ func heightOf(read func() int) (h int) {
 func (u *uiState) setLiveHeight(h int) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	return u.setGeometryLocked(&u.height, h)
-}
-
-// setGeometryLocked stores one measured dimension and invalidates the frame
-// when it changed. Caller holds u.mu.
-func (u *uiState) setGeometryLocked(field *int, value int) bool {
-	if *field == value {
-		return false
-	}
-	*field = value
-	u.cache.invalidate(geometryChanged)
-	return true
+	return u.viewport.setHeight(h)
 }
 
 // watchSize polls the host height. The SDK records height_change without
@@ -620,7 +604,7 @@ func (c *overlayComponent) Dispose() {
 // scrollToTail drops any scroll offset, putting the view at the live tail.
 func (u *uiState) scrollToTail() {
 	u.mu.Lock()
-	u.scroll = 0
+	u.tail()
 	u.mu.Unlock()
 	u.touchGeometry()
 }
@@ -821,12 +805,10 @@ func (u *uiState) handleInput(data string) bool {
 	}
 	switch {
 	case sdktui.MatchesKey(data, sdktui.Key.PageUp):
-		u.scrollUp(10)
-		u.touchLocked()
+		u.applyScrollLocked(10)
 		return false
 	case sdktui.MatchesKey(data, sdktui.Key.PageDown):
-		u.scrollDown(10)
-		u.touchLocked()
+		u.applyScrollLocked(-10)
 		return false
 	case sdktui.MatchesKey(data, sdktui.Key.Escape), sdktui.MatchesKey(data, sdktui.Key.Ctrl("c")):
 		// While a request is in flight, both keys stop it instead of
@@ -922,28 +904,6 @@ func (u *uiState) send(text string) {
 
 func boolPtr(v bool) *bool { return &v }
 
-func (u *uiState) scrollUp(n int) {
-	u.scroll += n
-}
-
-func (u *uiState) scrollDown(n int) {
-	u.scroll = max(0, u.scroll-n)
-}
-
-// scrollBy scrolls the transcript and redraws. It is called from an extension
-// shortcut, which PiG runs before the alternate screen's PageUp/PageDown
-// viewport listener can take the key and scroll PiG's own transcript.
-func (u *uiState) scrollBy(n int) {
-	u.mu.Lock()
-	if n > 0 {
-		u.scrollUp(n)
-	} else {
-		u.scrollDown(-n)
-	}
-	u.touchGeometryLocked()
-	u.mu.Unlock()
-}
-
 // ---------- rendering ----------
 
 // snapshot copies the state Render needs, so a long render never holds the
@@ -954,14 +914,11 @@ func (u *uiState) snapshot() *uiState {
 	c := &uiState{
 		thread:      u.thread.snapshot(),
 		promptInput: u.promptInput.snapshot(),
-		cache:       u.cache,
-		dock:        u.dock,
-		scroll:      u.scroll,
 		note:        u.note,
 		flash:       u.flash,
 		flashUntil:  u.flashUntil,
 		width:       u.width,
-		height:      u.height,
+		viewport:    u.viewport,
 	}
 	u.mu.Unlock()
 	return c
@@ -1339,8 +1296,7 @@ func registerUIEvents(e *sdk.Extension, host *uiHost) {
 			return nil, nil
 		}
 		if m, ok := uiMessageFromData(data["message"]); ok {
-			u.streamStart(m)
-			u.touch()
+			u.applyStreamStart(m)
 		}
 		return nil, nil
 	})
@@ -1353,10 +1309,7 @@ func registerUIEvents(e *sdk.Extension, host *uiHost) {
 		if !ok {
 			return nil, nil
 		}
-		render := u.streamUpdate(m)
-		if render {
-			u.touch()
-		}
+		u.applyStreamUpdate(m)
 		return nil, nil
 	})
 	e.OnEvent(sdk.EventMessageEnd, func(ctx sdk.Context, data map[string]any) (any, error) {
@@ -1368,8 +1321,7 @@ func registerUIEvents(e *sdk.Extension, host *uiHost) {
 		if !ok {
 			return nil, nil
 		}
-		u.streamEnd(m)
-		u.touch()
+		u.applyStreamEnd(m)
 		return nil, nil
 	})
 	e.OnEvent(sdk.EventToolExecutionStart, func(ctx sdk.Context, data map[string]any) (any, error) {
@@ -1385,8 +1337,19 @@ func registerUIEvents(e *sdk.Extension, host *uiHost) {
 		if !hasTimeout || timeout <= 0 {
 			hasTimeout = false
 		}
-		u.toolStart(id, name, command, cwd, timeout, hasTimeout)
-		u.touch()
+		u.applyToolStart(id, name, command, cwd, timeout, hasTimeout)
+		return nil, nil
+	})
+	e.OnEvent(sdk.EventToolExecutionUpdate, func(ctx sdk.Context, data map[string]any) (any, error) {
+		u := host.get()
+		if u == nil {
+			return nil, nil
+		}
+		output := ""
+		if result := mapValue(data["partialResult"]); result != nil {
+			output = messageText(uiMessage{Blocks: uiBlocks(result["content"])})
+		}
+		u.applyToolUpdate(stringValue(data["toolCallId"]), output)
 		return nil, nil
 	})
 	e.OnEvent(sdk.EventToolExecutionEnd, func(ctx sdk.Context, data map[string]any) (any, error) {
@@ -1401,8 +1364,7 @@ func registerUIEvents(e *sdk.Extension, host *uiHost) {
 		if result != nil {
 			output = messageText(uiMessage{Blocks: uiBlocks(result["content"])})
 		}
-		u.toolEnd(stringValue(data["toolCallId"]), isError, duration, output)
-		u.touch()
+		u.applyToolEnd(stringValue(data["toolCallId"]), isError, duration, output)
 		return nil, nil
 	})
 	e.OnEvent(sdk.EventAgentStart, func(ctx sdk.Context, _ map[string]any) (any, error) {
@@ -1435,4 +1397,53 @@ func registerUIEvents(e *sdk.Extension, host *uiHost) {
 		u.touch()
 		return nil, nil
 	})
+}
+
+// Each host event is applied by one method here, which also decides how much of
+// the frame it invalidates. The handlers in registerUIEvents only call these.
+func (u *uiState) applyStreamStart(m uiMessage) {
+	u.streamStart(m)
+	u.touch()
+}
+
+func (u *uiState) applyStreamUpdate(m uiMessage) {
+	if u.streamUpdate(m) {
+		u.touch()
+	}
+}
+
+func (u *uiState) applyStreamEnd(m uiMessage) {
+	u.streamEnd(m)
+	u.touch()
+}
+
+func (u *uiState) applyToolStart(id, name, command, cwd string, timeout float64, hasTimeout bool) {
+	u.toolStart(id, name, command, cwd, timeout, hasTimeout)
+	u.touch()
+}
+
+func (u *uiState) applyToolUpdate(id, output string) {
+	u.toolUpdate(id, output)
+	u.touch()
+}
+
+func (u *uiState) applyToolEnd(id string, isError bool, duration time.Duration, output string) {
+	u.toolEnd(id, isError, duration, output)
+	u.touch()
+}
+
+func (u *uiState) applyNote(text string) {
+	u.addNote(text)
+	u.touch()
+}
+
+// applyScrollLocked moves the view by n lines (negative is down) and redraws.
+// Caller holds u.mu.
+func (u *uiState) applyScrollLocked(n int) {
+	if n > 0 {
+		u.scrollUp(n)
+	} else {
+		u.scrollDown(-n)
+	}
+	u.touchLocked()
 }

@@ -3,6 +3,7 @@ package freehand
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	wire "example.com/freehand-transcript"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -56,16 +57,19 @@ func (s *transcript) writeTranscriptAt(path string) {
 	if len(s.ids) > len(s.items) {
 		s.ids = s.ids[:len(s.items)]
 	}
-	var text strings.Builder
+	var entries []wire.Entry
 	for i, message := range s.items {
 		line, err := marshalJS(lineFor(message, s.ids[i]))
 		if err != nil {
 			continue
 		}
-		text.Write(line)
-		text.WriteByte('\n')
+		decoded, err := wire.Decode(string(line))
+		if err != nil || len(decoded) != 1 {
+			continue
+		}
+		entries = append(entries, decoded[0])
 	}
-	body := text.String()
+	body := wire.Encode(entries)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return
 	}

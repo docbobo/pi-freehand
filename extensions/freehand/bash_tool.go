@@ -2,6 +2,7 @@ package freehand
 
 import (
 	"bytes"
+	wire "example.com/freehand-transcript"
 	"fmt"
 	"io"
 	"math"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -74,7 +76,12 @@ func executeBash(ctx sdk.Context, params map[string]any) (any, error) {
 	}
 
 	timeout := time.Duration(timeoutSeconds * float64(time.Second))
-	output, code, killed, seconds := runBashCommand(workingDirectory, command, previousDirectory, timeout, ctx.Done())
+	output, code, killed, seconds := runBashCommandWithUpdates(workingDirectory, command, previousDirectory, timeout, ctx.Done(), func(tail string) {
+		// The UI draws the tail under the running command. A host with no
+		// listener still accepts the update; an error means the run is
+		// already over, so there is nothing left to show.
+		_ = ctx.OnUpdate(sdk.ToolResult{Content: tail})
+	})
 	limit := defaultOutputLimit
 	if value, ok := numberValue(defaults["tool_output_max_chars"]); ok {
 		limit = int(value)
@@ -169,7 +176,7 @@ func resolveBashInvocation(session, requested, command string) (directory, rewri
 		return "", command, "", err
 	}
 	rewritten = command
-	if target, rest, ok := splitCdPrefix(command); ok {
+	if target, rest, ok := wire.SplitCdPrefix(command); ok {
 		if resolved, err := bashWorkingDirectory(directory, target); err == nil {
 			previous, directory, rewritten = directory, resolved, rest
 		}
@@ -177,163 +184,19 @@ func resolveBashInvocation(session, requested, command string) (directory, rewri
 	return directory, rewritten, previous, nil
 }
 
-// splitCdPrefix recognises a command that starts by changing directory and
-// then runs something, such as "cd /tmp && ls" or "cd build; make". It returns
-// the directory and the remaining command so the tool can use the directory as
-// its cwd. The parser is deliberately conservative: only a literal path is
-// accepted, with quoting and backslash escapes but no variables, globs,
-// command substitution or cd options. Anything else is left for bash, so the
-// translation can never change what an unusual command does.
-func splitCdPrefix(command string) (directory, rest string, ok bool) {
-	remaining := strings.TrimLeft(command, " \t\r\n")
-	if !strings.HasPrefix(remaining, "cd") {
-		return "", "", false
+// outputTail is the last limit lines of output, without the trailing newline
+// a command usually leaves. A partial last line is kept, so a progress line
+// that is still being written still shows.
+func outputTail(output string, limit int) string {
+	output = strings.TrimRight(output, "\n")
+	if output == "" || limit <= 0 {
+		return ""
 	}
-	after := remaining[2:]
-	if after == "" || !shellSpace(after[0]) {
-		return "", "", false
+	lines := strings.Split(output, "\n")
+	if len(lines) > limit {
+		lines = lines[len(lines)-limit:]
 	}
-	remaining = strings.TrimLeft(after, " \t\r\n")
-	word, width, ok := shellWord(remaining)
-	if !ok || strings.HasPrefix(word, "-") {
-		// A leading dash is a cd option (-, --, -P, ...), not a directory.
-		return "", "", false
-	}
-	remaining = strings.TrimLeft(remaining[width:], " \t\r\n")
-	switch {
-	case strings.HasPrefix(remaining, "&&"):
-		remaining = remaining[2:]
-	case strings.HasPrefix(remaining, ";"):
-		remaining = remaining[1:]
-	default:
-		return "", "", false
-	}
-	remaining = trimLineContinuations(remaining)
-	if remaining == "" {
-		return "", "", false
-	}
-	return word, remaining, true
-}
-
-func shellSpace(c byte) bool {
-	return c == ' ' || c == '\t' || c == '\r' || c == '\n'
-}
-
-// trimLineContinuations removes the whitespace and backslash-newline pairs
-// that may sit between a "cd ... &&" and the command it guards.
-func trimLineContinuations(text string) string {
-	for {
-		text = strings.TrimLeft(text, " \t\r\n")
-		if strings.HasPrefix(text, "\\\n") {
-			text = text[2:]
-			continue
-		}
-		return text
-	}
-}
-
-// shellWord reads one shell word from the start of text, removing quotes and
-// backslash escapes. It reports the width of the source text it consumed and
-// refuses any word whose value would depend on expansion.
-func shellWord(text string) (word string, width int, ok bool) {
-	var b strings.Builder
-	wordStart, quotedFirst := true, false
-	for width < len(text) {
-		c := text[width]
-		if shellSpace(c) {
-			break
-		}
-		switch c {
-		case '\'':
-			end := strings.IndexByte(text[width+1:], '\'')
-			if end < 0 {
-				return "", 0, false
-			}
-			if wordStart {
-				quotedFirst = true
-			}
-			b.WriteString(text[width+1 : width+1+end])
-			width += end + 2
-		case '"':
-			width++
-			if wordStart {
-				quotedFirst = true
-			}
-			for {
-				if width >= len(text) {
-					return "", 0, false
-				}
-				c := text[width]
-				if c == '"' {
-					width++
-					break
-				}
-				if c == '$' || c == '`' {
-					return "", 0, false
-				}
-				if c == '\\' {
-					if width+1 >= len(text) {
-						return "", 0, false
-					}
-					next := text[width+1]
-					if next != '"' && next != '\\' && next != '$' && next != '`' && next != '\n' {
-						return "", 0, false
-					}
-					if next != '\n' {
-						b.WriteByte(next)
-					}
-					width += 2
-					continue
-				}
-				b.WriteByte(c)
-				width++
-			}
-		case '\\':
-			if width+1 >= len(text) || text[width+1] == '\n' {
-				return "", 0, false
-			}
-			if wordStart {
-				quotedFirst = false
-			}
-			b.WriteByte(text[width+1])
-			width += 2
-		case '&', '|', ';', '<', '>':
-			// A shell operator ends the word; splitCdPrefix decides whether
-			// the one that follows is a separator it understands.
-			goto done
-		default:
-			if c == '$' || c == '`' || c == '*' || c == '?' || c == '[' || c == ']' ||
-				c == '{' || c == '}' || c == '(' || c == ')' {
-				return "", 0, false
-			}
-			if wordStart {
-				if c == '#' {
-					// A word starting with # is a comment, not a directory.
-					return "", 0, false
-				}
-				if c == '~' && width+1 < len(text) && text[width+1] != '/' {
-					// Only ~ and ~/... expand; ~user is left to bash.
-					return "", 0, false
-				}
-			} else if c == '~' {
-				return "", 0, false
-			}
-			b.WriteByte(c)
-			width++
-		}
-		wordStart = false
-	}
-done:
-	word = b.String()
-	if word == "" {
-		return "", 0, false
-	}
-	// A quoted leading tilde names a literal directory called ~, not the
-	// home directory, so do not hand it to bashWorkingDirectory.
-	if quotedFirst && strings.HasPrefix(word, "~") {
-		return "", 0, false
-	}
-	return word, width, true
+	return strings.Join(lines, "\n")
 }
 
 func middleTruncate(text string, limit int, fullPath string) string {
@@ -354,9 +217,12 @@ func middleTruncate(text string, limit int, fullPath string) string {
 type cappedBuffer struct {
 	bytes.Buffer
 	limit int
+	mu    sync.Mutex
 }
 
 func (b *cappedBuffer) Write(data []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.appendData(data)
 	return len(data), nil
 }
@@ -371,7 +237,9 @@ func (b *cappedBuffer) ReadFrom(r io.Reader) (int64, error) {
 		n, err := r.Read(chunk)
 		if n > 0 {
 			total += int64(n)
+			b.mu.Lock()
 			b.appendData(chunk[:n])
+			b.mu.Unlock()
 		}
 		if err == io.EOF {
 			return total, nil
@@ -382,7 +250,21 @@ func (b *cappedBuffer) ReadFrom(r io.Reader) (int64, error) {
 	}
 }
 
-// appendData keeps what the size limit allows.
+// String and Len take the lock because a streaming update reads the buffer
+// while the command's output is being copied.
+func (b *cappedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.Buffer.String()
+}
+
+func (b *cappedBuffer) Len() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.Buffer.Len()
+}
+
+// appendData keeps what the size limit allows. Caller holds b.mu.
 func (b *cappedBuffer) appendData(data []byte) {
 	remaining := b.limit - b.Buffer.Len()
 	if remaining <= 0 {
@@ -394,7 +276,16 @@ func (b *cappedBuffer) appendData(data []byte) {
 	_, _ = b.Buffer.Write(data)
 }
 
+// bashUpdateInterval is how often a running command streams the tail of its
+// output to the UI. The update carries a snapshot, so a slow frame drops
+// changes instead of queueing them.
+const bashUpdateInterval = 200 * time.Millisecond
+
 func runBashCommand(cwd, command, previousDirectory string, timeout time.Duration, cancel <-chan struct{}) (string, int, bool, float64) {
+	return runBashCommandWithUpdates(cwd, command, previousDirectory, timeout, cancel, nil)
+}
+
+func runBashCommandWithUpdates(cwd, command, previousDirectory string, timeout time.Duration, cancel <-chan struct{}, onOutput func(string)) (string, int, bool, float64) {
 	started := time.Now()
 	output := &cappedBuffer{limit: maxCollectChars}
 	cmd := exec.Command("bash", "-lc", command)
@@ -412,6 +303,30 @@ func runBashCommand(cwd, command, previousDirectory string, timeout time.Duratio
 	cmd.Stderr = output
 	if err := cmd.Start(); err != nil {
 		return fmt.Sprintf("bash: could not start (%v)", err), 1, false, time.Since(started).Seconds()
+	}
+
+	stopUpdates := make(chan struct{})
+	updatesDone := make(chan struct{})
+	if onOutput != nil {
+		go func() {
+			defer close(updatesDone)
+			ticker := time.NewTicker(bashUpdateInterval)
+			defer ticker.Stop()
+			last := ""
+			for {
+				select {
+				case <-stopUpdates:
+					return
+				case <-ticker.C:
+					tail := outputTail(output.String(), 3)
+					if tail == "" || tail == last {
+						continue
+					}
+					last = tail
+					onOutput(tail)
+				}
+			}
+		}()
 	}
 
 	done := make(chan error, 1)
@@ -435,6 +350,10 @@ func runBashCommand(cwd, command, previousDirectory string, timeout time.Duratio
 	case <-cancel:
 		kill()
 		<-done
+	}
+	close(stopUpdates)
+	if onOutput != nil {
+		<-updatesDone
 	}
 
 	code := 0

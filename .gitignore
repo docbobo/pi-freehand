@@ -5,3 +5,7 @@
 # Built Piglet Binaries and checksum sidecars (make output)
 /pig-*
 /.agents/skills
+
+# Local Go workspace; scripts/test.sh uses a throwaway one outside the checkout
+/go.work
+/go.work.sum

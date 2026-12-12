@@ -332,8 +332,10 @@ and `/tree` and `/fork` still work on PiG's log.
 
 The extensions authored in this rig live in the visible `extensions/` tree, so
 ordinary `rg` and `fd` find them. `freehand` is the harness and `freehand-ui`
-is everything the host draws; they are separate Go modules that share the
-transcript file and two channels on PiG's event bus (`freehand/hud` (and its `freehand/hud/request` query) for the footer's
+is everything the host draws; they are separate Go modules, and a third,
+`freehand-transcript`, owns the transcript's JSONL format and the shell helpers
+both sides use. The two extensions share that module and two channels on PiG's
+event bus (`freehand/hud` (and its `freehand/hud/request` query) for the footer's
 figures, and `freehand/note` for harness notes). Three more extensions
 are vendored copies kept in `vendor/extensions/`; `make sync` overwrites them
 from their source rigs. The hidden `.pig/` directory holds only the rig's
@@ -348,11 +350,14 @@ configuration: `settings.json`, the theme, and the runtime prompt.
 | `extensions/freehand/context.go` | FreeHand's `<context>` block: environment, user and project instructions, skills, MCP servers; built once for the first user message, 40,000 characters per file |
 | `extensions/freehand/transcript.go` | the JSONL format: message construction, image handling, repair and the primitives the transcript module writes |
 | `extensions/freehand/transcript_ops.go` | the transcript module: the in-memory mirror, reset, context/turn/settle events, adoption of the model's edits, the meter and the HUD figures |
-| `extensions/freehand/bash_tool.go` | FreeHand's `bash`: 120 s default, a `cwd` or leading `cd DIR &&` as the directory, detached-job hint, middle truncation |
+| `extensions/freehand/bash_tool.go` | FreeHand's `bash`: 120 s default, a `cwd` or leading `cd DIR &&` as the directory, streamed tail while it runs, detached-job hint, middle truncation |
+| `extensions/freehand-transcript/format.go` | the transcript's JSONL format: one entry per line, a decoder that names a bad line, and an encoder that keeps the file's key order |
+| `extensions/freehand-transcript/shell.go` | the shell parsing both sides need: a leading `cd DIR &&` split, and the prompt without the harness's `<context>` block |
 | `extensions/freehand-ui/extension.go` | the UI extension: starts the overlay, owns the footer and shortcuts, and reads the harness's totals from the event bus |
 | `extensions/freehand-ui/footer.go` | FreeHand's one-line footer: model and effort, busy hint, context bar, cost; the context figure matches the meter and carries `≈` after an edit estimate |
 | `extensions/freehand-ui/thread.go` | the thread: turns, streamed messages, command runs, the detail ladder, activity line and every row renderer |
 | `extensions/freehand-ui/input.go` | the prompt input: edit buffer, cursor, history and the quit arming; keys become submit/abort/quit actions |
+| `extensions/freehand-ui/viewport.go` | where the transcript sits: terminal height, dock rows, scroll offset and the frame cache's bookkeeping |
 | `extensions/freehand-ui/frame_cache.go` | the frame and transcript-row caches, keyed by content, geometry and live-activity generations |
 | `extensions/freehand-ui/dock.go` | the host editor's rows below the overlay: the host report, the editor-text estimate and paste reservation, and their precedence |
 | `extensions/freehand-ui/skill.go` | the one-band form of a skill activation, shared by the typed command and the expanded message |
@@ -360,7 +365,7 @@ configuration: `settings.json`, the theme, and the runtime prompt.
 | `extensions/freehand-ui/markdown.go` | the thread's Markdown renderer: headings, fenced code with host highlighting, lists, quotes, rules, tables and inline styling, with wrapping and terminal-control cleaning |
 | `extensions/freehand-ui/command_run.go` | one shell command or codemode script: its kind and glyph, leading-`cd` display, result parsing, timing/exit/cwd metadata, failure and the folded run summary |
 | `extensions/freehand-ui/prompt_arrow.go` | the `› ` prompt gutter with aligned continuation lines, the empty-prompt placeholder, and `@` file completion |
-| `extensions/freehand-ui/{thread,input,dock,overlay,frame_cache}_test.go` | tests grouped by the module they exercise: the thread's rendering and command runs, the prompt input, the dock, the overlay's render/scroll/exit paths, and the frame cache |
+| `extensions/freehand-ui/{thread,input,dock,overlay,viewport,frame_cache}_test.go` | tests grouped by the module they exercise: the thread's rendering and command runs, the prompt input, the dock, the overlay's render/scroll/exit paths, the viewport, and the frame cache |
 | `extensions/freehand-ui/ui_bench_test.go` | micro benchmarks for the per-frame thread, Markdown, wrapping and command classification |
 | `extensions/freehand-ui/prompt_arrow_bench_test.go` | micro benchmarks for the `@` completion scan and list drawing |
 | `.pig/settings.json` | `defaultTools: ["bash"]`, compaction off, theme `freehand` |
