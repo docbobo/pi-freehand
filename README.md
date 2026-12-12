@@ -52,7 +52,7 @@ the theme, and the runtime prompt.
 | `.pig/freehand/prompt.md` | FreeHand's prompt, word for word, with its two runtime placeholders resolved |
 | `extensions/freehand/extension.go` | system prompt override, context/turn events, meter, revert |
 | `extensions/freehand/transcript.go` | the editable JSONL transcript, message construction, repair |
-| `extensions/freehand/bash_tool.go` | FreeHand's `bash`: 120 s default, detached-job hint, middle truncation |
+| `extensions/freehand/bash_tool.go` | FreeHand's `bash`: 120 s default, a `cwd` instead of a `cd` prefix, detached-job hint, middle truncation |
 | `extensions/freehand/footer.go` | FreeHand's one-line footer: model and effort, busy hint, context bar, cost; the context figure matches the meter and carries `≈` after an edit estimate |
 | `extensions/freehand/ui.go` | the full-screen FreeHand UI: shaded messages, Markdown replies, folded shell runs with failure tails, turn receipts and the live activity line; it leaves PiG's editor and footer in place and takes PageUp/PageDown and Ctrl+O |
 | `extensions/freehand/ui_test.go` | tests for command classification, summaries, wrapping, scrolling and transcript loading |
@@ -80,8 +80,8 @@ the theme, and the runtime prompt.
 
 | Freehand | Here |
 |---|---|
-| descriptive ~200-word prompt | `prompt.md`, byte-identical to upstream, forced onto the request by a `before_agent_start` handler; the handler re-adds the project's `AGENTS.md`/`CLAUDE.md` files as a `<project_context>` section, because a forced prompt replaces PiG's section-built one |
-| one `bash` tool, model-set timeouts | `defaultTools: ["bash"]`, `SetActiveTools(["bash", "codemode"])` before each run, and an extension `bash` that shadows PiG's built-in with upstream's description, `timeout_s` default 120 and 40000-char middle truncation |
+| descriptive ~200-word prompt | `prompt.md`, byte-identical to upstream, forced onto the request by a `before_agent_start` handler; the handler re-adds the project's `AGENTS.md`/`CLAUDE.md` files as a `<project_context>` section and PiG's `<cwd>` section, because a forced prompt replaces PiG's section-built one and the model would otherwise have to guess where commands start |
+| one `bash` tool, model-set timeouts | `defaultTools: ["bash"]`, `SetActiveTools(["bash", "codemode"])` before each run, and an extension `bash` that shadows PiG's built-in with upstream's description, `timeout_s` default 120, an optional `cwd` (so a command needs no `cd` prefix) and 40000-char middle truncation |
 | model edits its own transcript | the model edits a `freehand-transcript.jsonl` next to the session file; `context` sends that version, and `turn_end` adopts edits made during the turn |
 | compaction off | `compaction.enabled: false`; PiG keeps its last-resort summarize |
 | per-turn meter | a `[harness] turn N \| context … \| total in … (cached …) out … \| $… \| … min elapsed` line written into the transcript at `turn_end`; the context figure is the token count of the request that just ran, or — right after an edit is adopted — a size-scaled estimate of the edited transcript, as in upstream (`agent.py:409`, `1044`) |
@@ -263,8 +263,9 @@ and `/tree` and `/fork` still work on PiG's log.
 - restoring the last accepted transcript keeps the prompt that triggered the failed request
 - resuming sums the session log's assistant usage, so the footer starts at the previous cost
 - an added image line is read from disk and becomes an image content block
-- `bash` reports its exit code and time, kills at `timeout_s`, and truncates the middle
+- `bash` reports its exit code and time, kills at `timeout_s`, truncates the middle, runs in the session directory, and takes a `cwd` (absolute, relative to the session, or `~`) for another one
 - the prompt resolves `{transcript_path}` and `{image_part}`; the interactive note appears only in `tui`/`rpc`
+- the forced prompt carries PiG's `<cwd>` section once (from the built sections, or from the options' `cwd`), so the model knows the directory commands start in
 - the meter uses Freehand's fields and format, reporting the last request's prompt tokens
   and the size-scaled estimate with its percentage drop right after an adopted edit
 - the footer drops the bar, cost and hint in Freehand's order as the terminal narrows,

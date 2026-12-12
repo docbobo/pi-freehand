@@ -381,11 +381,14 @@ func findErrorEntry(ctx sdk.Context) (string, string, bool) {
 }
 
 // basePromptSections are the sections PiG builds from settings, tools, project
-// rules, docs, cwd and the active Piglet. Anything else was authored by another
-// extension and would be lost when this extension forces the full prompt.
+// rules, docs and the active Piglet. Anything else was authored by another
+// extension and would be lost when this extension forces the full prompt. cwd
+// is not among them: FreeHand's prompt never names the directory, so without
+// PiG's <cwd> section the model has to guess it and anchors commands with a cd
+// prefix.
 var basePromptSections = map[string]bool{
 	"preamble": true, "tools": true, "rules": true, "docs": true,
-	"cwd": true, "addendum": true,
+	"addendum": true,
 }
 
 // appendExtraSections carries over the prompt sections another extension
@@ -395,14 +398,17 @@ var basePromptSections = map[string]bool{
 // the model never sees the project's AGENTS.md or CLAUDE.md.
 func appendExtraSections(prompt string, options map[string]any) string {
 	sections, _ := options["sections"].(*sdk.SystemPromptSections)
-	hasProjectContext := false
+	hasProjectContext, hasCwd := false, false
 	if sections != nil {
 		for _, section := range *sections {
 			if basePromptSections[section.Name] || section.Value == "" {
 				continue
 			}
-			if section.Name == "project_context" {
+			switch section.Name {
+			case "project_context":
 				hasProjectContext = true
+			case "cwd":
+				hasCwd = true
 			}
 			prompt += "\n\n" + section.Value
 		}
@@ -410,6 +416,14 @@ func appendExtraSections(prompt string, options map[string]any) string {
 	if !hasProjectContext {
 		if section := projectContextSection(options["contextFiles"]); section != "" {
 			prompt += "\n\n" + section
+		}
+	}
+	// A host that did not build sections still knows the directory. The section
+	// matches PiG's own <cwd>: the path alone, with Windows separators as
+	// slashes.
+	if !hasCwd {
+		if cwd := stringValue(options["cwd"]); cwd != "" {
+			prompt += "\n\n<cwd>\n" + strings.ReplaceAll(cwd, `\`, "/") + "\n</cwd>"
 		}
 	}
 	return prompt

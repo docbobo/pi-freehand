@@ -26,13 +26,16 @@ func bashToolDefinition() sdk.ToolDefinition {
 	return sdk.ToolDefinition{
 		Name:  "bash",
 		Label: "bash",
-		Description: "Run a bash command (bash -lc) in the working directory. Returns combined stdout+stderr and the " +
-			"exit code; the process group is killed after timeout_s seconds (default 120). For a job that " +
-			"should keep running, start it detached and log to a file: nohup CMD > LOG 2>&1 &  then read LOG later.",
+		Description: "Run a bash command (bash -lc). Commands start in the session's working directory; do not " +
+			"prefix them with cd, and pass cwd to run in another directory. Returns combined stdout+stderr and the " +
+			"exit code; the process group is killed after timeout_s seconds (default 120). For a job that should " +
+			"keep running, start it detached and log to a file: nohup CMD > LOG 2>&1 &  then read LOG later.",
 		Parameters: sdk.Schema{
 			"type": "object",
 			"properties": map[string]any{
-				"command":   map[string]any{"type": "string"},
+				"command": map[string]any{"type": "string"},
+				"cwd": map[string]any{"type": "string", "description": "directory to run in, absolute or " +
+					"relative to the session's working directory; defaults to that working directory"},
 				"timeout_s": map[string]any{"type": "integer", "description": "seconds before the command is killed"},
 			},
 			"required":             []any{"command"},
@@ -45,6 +48,10 @@ func bashToolDefinition() sdk.ToolDefinition {
 func executeBash(ctx sdk.Context, params map[string]any) (any, error) {
 	command := stringValue(params["command"])
 	defaults := config(ctx)
+	workingDirectory, err := bashWorkingDirectory(ctx.Cwd(), stringValue(params["cwd"]))
+	if err != nil {
+		return sdk.ToolResult{Content: err.Error(), Details: map[string]any{"exitCode": 1}}, nil
+	}
 	raw := params["timeout_s"]
 	if raw == nil {
 		raw = defaults["bash_timeout_s"]
@@ -66,7 +73,7 @@ func executeBash(ctx sdk.Context, params map[string]any) (any, error) {
 	}
 
 	timeout := time.Duration(timeoutSeconds * float64(time.Second))
-	output, code, killed, seconds := runBashCommand(ctx.Cwd(), command, timeout, ctx.Done())
+	output, code, killed, seconds := runBashCommand(workingDirectory, command, timeout, ctx.Done())
 	limit := defaultOutputLimit
 	if value, ok := numberValue(defaults["tool_output_max_chars"]); ok {
 		limit = int(value)
@@ -100,6 +107,36 @@ func executeBash(ctx sdk.Context, params map[string]any) (any, error) {
 			"fullOutputPath":  fullPath,
 		},
 	}, nil
+}
+
+// bashWorkingDirectory resolves the bash tool's cwd parameter against the
+// session's working directory. An empty parameter keeps that directory, so a
+// command that stays put needs no cd prefix and no cwd argument; a relative
+// one joins it, and a leading ~ expands to the user's home as the shell would.
+func bashWorkingDirectory(session, requested string) (string, error) {
+	requested = strings.TrimSpace(requested)
+	if requested == "" {
+		return session, nil
+	}
+	if requested == "~" || strings.HasPrefix(requested, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("bash: cwd %q: %v; the command was not run", requested, err)
+		}
+		requested = filepath.Join(home, strings.TrimPrefix(requested, "~"))
+	}
+	directory := requested
+	if !filepath.IsAbs(directory) {
+		directory = filepath.Join(session, directory)
+	}
+	info, err := os.Stat(directory)
+	if err != nil {
+		return "", fmt.Errorf("bash: cwd %q does not exist; the command was not run", requested)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("bash: cwd %q is not a directory; the command was not run", requested)
+	}
+	return filepath.Clean(directory), nil
 }
 
 func middleTruncate(text string, limit int, fullPath string) string {

@@ -49,6 +49,25 @@ func TestAppendExtraSectionsKeepsAnAuthoredProjectContext(t *testing.T) {
 	}
 }
 
+// FreeHand's forced prompt has no cwd section, so the model cannot see where
+// commands already start. Carry PiG's section over; without it the model
+// anchors every command with a cd prefix.
+func TestAppendExtraSectionsCarriesTheWorkingDirectory(t *testing.T) {
+	want := "ROLE\n\n<cwd>\n/repo\n</cwd>"
+	if got := appendExtraSections("ROLE", map[string]any{"cwd": "/repo"}); got != want {
+		t.Fatalf("appendExtraSections = %q, want %q", got, want)
+	}
+}
+
+func TestAppendExtraSectionsKeepsOneWorkingDirectory(t *testing.T) {
+	sections := sdk.SystemPromptSections{{Name: "cwd", Value: "<cwd>\n/authored\n</cwd>"}}
+	options := map[string]any{"sections": &sections, "cwd": "/ignored"}
+	want := "ROLE\n\n<cwd>\n/authored\n</cwd>"
+	if got := appendExtraSections("ROLE", options); got != want {
+		t.Fatalf("appendExtraSections = %q, want %q", got, want)
+	}
+}
+
 func TestAppendExtraSectionsWithoutContextFiles(t *testing.T) {
 	if got := appendExtraSections("ROLE", map[string]any{}); got != "ROLE" {
 		t.Fatalf("appendExtraSections = %q, want ROLE", got)
