@@ -31,7 +31,7 @@ PIGLETS := $(filter-out freehand-base,$(patsubst %.yaml,%,$(wildcard *.yaml)))
 
 .DEFAULT_GOAL := build
 
-.PHONY: all build check sync test clean $(PIGLETS)
+.PHONY: all build check sync test bench clean $(PIGLETS)
 
 all: $(PIGLETS)
 
@@ -69,6 +69,9 @@ sync:
 
 test:
 	@PIG_SOURCE_ROOT="$(PIG_SOURCE_ROOT)" scripts/test.sh
+
+bench:
+	@PIG_SOURCE_ROOT="$(PIG_SOURCE_ROOT)" scripts/bench.sh
 
 clean:
 	rm -f $(addprefix pig-,$(PIGLETS)) $(addprefix pig-,$(addsuffix .sha256,$(PIGLETS)))

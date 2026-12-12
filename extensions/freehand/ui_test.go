@@ -1287,18 +1287,18 @@ func TestHeightOfSurvivesStaleContext(t *testing.T) {
 
 func TestSetLiveHeightInvalidatesFrame(t *testing.T) {
 	u := newUIState()
-	u.height, u.gen = 20, 7
+	u.height, u.geomGen = 20, 7
 	if u.setLiveHeight(20) {
 		t.Fatal("same height reported a change")
 	}
-	if u.gen != 7 {
-		t.Fatalf("same height bumped gen to %d", u.gen)
+	if u.geomGen != 7 {
+		t.Fatalf("same height bumped geomGen to %d", u.geomGen)
 	}
 	if !u.setLiveHeight(12) {
 		t.Fatal("a new height was not reported")
 	}
-	if u.height != 12 || u.gen != 8 {
-		t.Fatalf("after resize height=%d gen=%d, want 12 and 8", u.height, u.gen)
+	if u.height != 12 || u.geomGen != 8 {
+		t.Fatalf("after resize height=%d geomGen=%d, want 12 and 8", u.height, u.geomGen)
 	}
 }
 

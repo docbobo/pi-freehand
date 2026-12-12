@@ -154,12 +154,30 @@ type uiState struct {
 	// Render runs again for every host invalidation, including resizes and
 	// theme changes. Keep the last frame so a quiet overlay costs a slice copy,
 	// not a rebuild of the whole conversation.
+	//
+	// gen counts the changes that alter what the thread says: messages,
+	// streamed text, tool state, the detail mode and the theme. geomGen counts
+	// the changes that only move the viewport: the height, the dock rows and
+	// the scroll offset. The transcript rows are cached under gen and width, so
+	// a prompt that wraps to another row — a geometry change — re-slices the
+	// cached thread instead of re-rendering every turn in it.
 	gen         uint64
+	geomGen     uint64
+	liveGen     uint64
 	frame       []string
 	frameGen    uint64
+	frameGeom   uint64
+	frameLive   uint64
 	frameW      int
 	frameH      int
 	frameScroll int
+	// thread is the rendered transcript, without the activity and flash rows
+	// that change on their own. cacheThread is set only on the snapshot Render
+	// works from, so tests and other callers see a fresh render.
+	thread      []string
+	threadGen   uint64
+	threadW     int
+	cacheThread bool
 }
 
 func newUIState() *uiState {
@@ -232,7 +250,7 @@ func (s *state) startUI(ctx sdk.Context) {
 			u.mu.Lock()
 			u.cycleDetail(true)
 			u.flashUntil = time.Now().Add(2 * time.Second)
-			time.AfterFunc(2*time.Second, u.touch)
+			time.AfterFunc(2*time.Second, u.touchLive)
 			u.touchLocked()
 			u.mu.Unlock()
 			return sdk.TerminalInputResult{Consume: true}
@@ -240,20 +258,20 @@ func (s *state) startUI(ctx sdk.Context) {
 			u.mu.Lock()
 			u.cycleDetail(false)
 			u.flashUntil = time.Now().Add(2 * time.Second)
-			time.AfterFunc(2*time.Second, u.touch)
+			time.AfterFunc(2*time.Second, u.touchLive)
 			u.touchLocked()
 			u.mu.Unlock()
 			return sdk.TerminalInputResult{Consume: true}
 		case sdktui.MatchesKey(data, sdktui.Key.PageUp):
 			u.mu.Lock()
 			u.scrollUp(10)
-			u.touchLocked()
+			u.touchGeometryLocked()
 			u.mu.Unlock()
 			return sdk.TerminalInputResult{Consume: true}
 		case sdktui.MatchesKey(data, sdktui.Key.PageDown):
 			u.mu.Lock()
 			u.scrollDown(10)
-			u.touchLocked()
+			u.touchGeometryLocked()
 			u.mu.Unlock()
 			return sdk.TerminalInputResult{Consume: true}
 		}
@@ -399,15 +417,18 @@ func (c *overlayComponent) Render(width int) []string {
 	// call, which renders must not make: the host waits for this frame.
 	u.refreshLiveHeight()
 	u.mu.Lock()
-	if u.frameGen == u.gen && u.frameW == width && u.frameH == u.height && u.frameScroll == u.scroll {
+	if u.frameGen == u.gen && u.frameGeom == u.geomGen && u.frameLive == u.liveGen && u.frameW == width && u.frameH == u.height && u.frameScroll == u.scroll {
 		out := append([]string(nil), u.frame...)
 		u.mu.Unlock()
 		return out
 	}
-	gen := u.gen
+	gen, geom, live := u.gen, u.geomGen, u.liveGen
+	thread, threadGen, threadW := u.thread, u.threadGen, u.threadW
 	u.mu.Unlock()
 
 	snap := u.snapshot()
+	snap.cacheThread = true
+	snap.thread, snap.threadGen, snap.threadW = thread, threadGen, threadW
 	out := snap.renderBody(width, snap.height)
 
 	u.mu.Lock()
@@ -418,7 +439,11 @@ func (c *overlayComponent) Render(width int) []string {
 		u.scroll = snap.maxScroll
 	}
 	if u.gen == gen {
-		u.frame, u.frameGen, u.frameW, u.frameH, u.frameScroll = out, gen, width, u.height, u.scroll
+		u.thread, u.threadGen, u.threadW = snap.thread, snap.threadGen, snap.threadW
+		if u.geomGen == geom && u.liveGen == live {
+			u.frame, u.frameGen, u.frameGeom, u.frameLive = out, gen, geom, live
+			u.frameW, u.frameH, u.frameScroll = width, u.height, u.scroll
+		}
 	}
 	u.mu.Unlock()
 	return out
@@ -491,7 +516,7 @@ func (u *uiState) setGeometryLocked(field *int, value int) bool {
 		return false
 	}
 	*field = value
-	u.gen++
+	u.geomGen++
 	return true
 }
 
@@ -523,7 +548,7 @@ func (u *uiState) sizeStep() bool {
 	heightChanged := u.refreshLiveHeight()
 	dockChanged := u.refreshLiveDock()
 	if heightChanged || dockChanged {
-		u.touch()
+		u.touchGeometry()
 	}
 	return true
 }
@@ -606,12 +631,37 @@ func (u *uiState) scrollToTail() {
 	u.mu.Lock()
 	u.scroll = 0
 	u.mu.Unlock()
-	u.touch()
+	u.touchGeometry()
 }
 
 func (u *uiState) touch() {
 	u.mu.Lock()
 	u.gen++
+	f := u.invalidate
+	u.mu.Unlock()
+	if f != nil {
+		f()
+	}
+}
+
+// touchLive redraws the activity and flash rows without invalidating the
+// transcript cache. The busy ticker and the flash timers change only those, so
+// a request in flight does not re-render every turn six times a second.
+func (u *uiState) touchLive() {
+	u.mu.Lock()
+	u.liveGen++
+	f := u.invalidate
+	u.mu.Unlock()
+	if f != nil {
+		f()
+	}
+}
+
+// touchGeometry invalidates the frame without the transcript cache, for a
+// change that only moves the viewport (a resize or a dock row).
+func (u *uiState) touchGeometry() {
+	u.mu.Lock()
+	u.geomGen++
 	f := u.invalidate
 	u.mu.Unlock()
 	if f != nil {
@@ -681,7 +731,7 @@ func (u *uiState) spin(stop chan struct{}) {
 				return
 			}
 			u.mu.Unlock()
-			u.touch()
+			u.touchLive()
 		}
 	}
 }
@@ -945,7 +995,7 @@ func (u *uiState) toolEnd(id string, isError bool, duration time.Duration, outpu
 
 func (u *uiState) setMeter(seconds time.Duration) {
 	u.pending = seconds
-	u.touch()
+	u.touchLive()
 }
 
 func (u *uiState) loadTranscript(path string) {
@@ -1016,6 +1066,15 @@ func meterSeconds(text string) (time.Duration, bool) {
 
 func (u *uiState) touchLocked() {
 	u.gen++
+	if u.invalidate != nil {
+		f := u.invalidate
+		go f()
+	}
+}
+
+// touchGeometryLocked is touchGeometry for a caller that holds u.mu.
+func (u *uiState) touchGeometryLocked() {
+	u.geomGen++
 	if u.invalidate != nil {
 		f := u.invalidate
 		go f()
@@ -1386,7 +1445,7 @@ func (u *uiState) scrollBy(n int) {
 	} else {
 		u.scrollDown(-n)
 	}
-	u.touchLocked()
+	u.touchGeometryLocked()
 	u.mu.Unlock()
 }
 
@@ -1399,6 +1458,9 @@ func (u *uiState) snapshot() *uiState {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	c := &uiState{
+		gen:        u.gen,
+		geomGen:    u.geomGen,
+		liveGen:    u.liveGen,
 		theme:      u.theme,
 		tools:      make(map[string]uiToolState, len(u.tools)),
 		input:      append([]rune(nil), u.input...),
@@ -1463,7 +1525,7 @@ func (u *uiState) measureDock(width int) bool {
 	changed := u.dockRows != rows
 	if changed {
 		u.dockRows = rows
-		u.gen++
+		u.geomGen++
 	}
 	u.mu.Unlock()
 	return changed
@@ -1490,7 +1552,7 @@ func (u *uiState) refreshDock() {
 		return
 	}
 	if u.measureDock(width) {
-		u.touch()
+		u.touchGeometry()
 	}
 }
 
@@ -1552,7 +1614,7 @@ func (u *uiState) growDockForPaste(data string) {
 	}
 	u.mu.Unlock()
 	if grew {
-		u.touch()
+		u.touchGeometry()
 	}
 }
 
@@ -1756,6 +1818,22 @@ func (u *uiState) inputLines(width, height int) []string {
 }
 
 func (u *uiState) conversationLines(width int) []string {
+	lines := u.transcriptLines(width)
+	lines = append(lines, u.activityLines(width)...)
+	lines = append(lines, u.flashLines(width)...)
+	if len(lines) > 2000 {
+		lines = lines[len(lines)-2000:]
+	}
+	return lines
+}
+
+// transcriptLines draws the turns, notes and receipts. Its result is cached
+// on the Render snapshot: the rows do not change when only the dock height or
+// the scroll offset moves.
+func (u *uiState) transcriptLines(width int) []string {
+	if u.cacheThread && u.thread != nil && u.threadGen == u.gen && u.threadW == width {
+		return append([]string(nil), u.thread...)
+	}
 	lines := make([]string, 0, 128)
 	for i := range u.turns {
 		t := &u.turns[i]
@@ -1840,10 +1918,8 @@ func (u *uiState) conversationLines(width int) []string {
 	for len(lines) > 0 && lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
 	}
-	lines = append(lines, u.activityLines(width)...)
-	lines = append(lines, u.flashLines(width)...)
-	if len(lines) > 2000 {
-		lines = lines[len(lines)-2000:]
+	if u.cacheThread {
+		u.thread, u.threadGen, u.threadW = lines, u.gen, width
 	}
 	return lines
 }
@@ -2400,13 +2476,18 @@ var (
 		{"script", "Running", "Ran", "script", "scripts"},
 	}
 	writePattern = regexp.MustCompile(`(?m)(?:^|\s)(?:>>?|tee\b|sed\s+(?:-\w+\s+)*-i)|\s-(?:delete|exec)\b`)
+	// commandSplit breaks a shell line at its operators. It is a package
+	// variable, not a MustCompile in commandKind: the folded run summary calls
+	// commandKind once per command on every frame, and compiling there cost
+	// more than the classification itself.
+	commandSplit = regexp.MustCompile(`\s*(?:&&|\|\||;|\||\n)\s*`)
 )
 
 func commandKind(command string) string {
 	if writePattern.MatchString(command) {
 		return "run"
 	}
-	for _, seg := range regexp.MustCompile(`\s*(?:&&|\|\||;|\||\n)\s*`).Split(strings.TrimSpace(command), -1) {
+	for _, seg := range commandSplit.Split(strings.TrimSpace(command), -1) {
 		words := strings.Fields(seg)
 		if len(words) == 0 {
 			continue

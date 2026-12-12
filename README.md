@@ -56,10 +56,13 @@ the theme, and the runtime prompt.
 | `extensions/freehand/footer.go` | FreeHand's one-line footer: model and effort, busy hint, context bar, cost; the context figure matches the meter and carries `≈` after an edit estimate |
 | `extensions/freehand/ui.go` | the full-screen FreeHand UI: shaded messages, Markdown replies, folded shell runs with failure tails, turn receipts and the live activity line; it leaves PiG's editor and footer in place and takes PageUp/PageDown and Ctrl+O |
 | `extensions/freehand/ui_test.go` | tests for command classification, summaries, wrapping, scrolling and transcript loading |
+| `extensions/freehand/ui_bench_test.go` | micro benchmarks for the per-frame thread, Markdown, wrapping and command classification |
+| `extensions/prompt-arrow/bench_test.go` | micro benchmarks for the `@` completion scan and list drawing |
 | `.pig/settings.json` | `defaultTools: ["bash"]`, compaction off, theme `freehand` |
 | `.pig/themes/freehand.json` | the rig theme: Tokyo Night's hues with brighter ink, a readable dim, and a wider gap between text and accent |
 | `.pig/freehand/config.json` | optional: `bash_timeout_s` (default 120), `tool_output_max_chars` (default 40000) |
 | `scripts/test.sh` | runs the Go tests of every extension that has them against the PiG checkout's SDK, falling back to the SDK staged by `pig` |
+| `scripts/bench.sh` | runs the Go micro benchmarks against the same SDK; `make bench` |
 | `scripts/sync-extensions.sh` | re-copies `../pig-extensions/{tokyo-night,opencode-console}` and `../gc-hooks/.pig/extensions/gc-hooks` into `vendor/extensions/`, then validates the Piglets |
 | `vendor/README.md` | which vendored extension comes from which source rig, and why edits there are lost |
 | `scripts/patch-pig.sh` | applies the two PiG patches below to `PIG_SOURCE_ROOT` idempotently |
@@ -171,7 +174,11 @@ modes, and otherwise stays out of the way.
 The overlay is skipped in `-p`, JSON and RPC modes, where there is no terminal
 UI. `ui.go` keeps the rendered frame until the conversation, editor or width
 changes, so the host's invalidation and resize frames do not rebuild the whole
-transcript.
+transcript. Three generations keep that cache useful: the transcript rows are
+kept until a message, stream, tool state, detail mode, theme or width changes;
+the frame is redrawn for an activity tick, a flash or a resize; and a change
+that only moves the viewport — a resized dock, a prompt that wraps to another
+row, a scroll — re-slices the cached rows instead of re-rendering every turn.
 
 ## The transcript
 
@@ -273,6 +280,46 @@ and `/tree` and `/fork` still work on PiG's log.
   is reserved while empty so the label does not jump
 - a full overlay input queue remounts the UI on a fresh queue rather than leaving the session
   on PiG's transcript
+- a key that cannot start an `@` token skips the completion refresh, while one that can — `@`,
+  a control key, a paste, or any key while the text already holds `@` — still refreshes; a
+  skipped key still clears the empty-prompt placeholder
+- a frame that only moved the viewport reuses the cached transcript rows; a changed
+  transcript still redraws them
+
+### Benchmarks
+
+`make bench` (or `scripts/bench.sh`) runs the micro benchmarks with no model
+and no network. They split the work the prompt and the thread do on the way to
+a frame, so a regression shows up in the part that caused it rather than in the
+whole session:
+
+- `BenchmarkCommandKind`, `BenchmarkSummaryTextWithTools` — the folded run
+  summary classifies every command on every frame. Compiling the separator
+  regexp inside `commandKind` cost about 3.7 µs and 36 allocations per command
+  on this machine; hoisting it to a package variable leaves 2.5 µs and 2, and
+  a 20-command summary drops from 45 µs to 18 µs.
+- `BenchmarkOverlayRender` — one overlay frame rebuilt for a content change, a
+  live activity tick and a dock change, over a 100-turn thread: about 3.5 ms
+  when the conversation changed, and well under 0.2 ms when only the activity
+  line moved or the prompt wrapped to another row. Before the transcript cache,
+  the last two paid the full 3.5 ms.
+- `BenchmarkConversationLines`, `BenchmarkRenderBody` — a 20-turn thread with
+  commands, scripts, Markdown and a table, measured as the thread rows and as
+  the final frame.
+- `BenchmarkMarkdownBlock`, `BenchmarkWrapStyled` — the per-message prose path.
+- `BenchmarkEditorRows`, `BenchmarkCompletionRows` — the dock measurement run
+  after a key, which decides whether the overlay has to redraw at all.
+- `BenchmarkFindCompletion`, `BenchmarkListPaths` — the `@` completion scan,
+  which runs on every key while the menu is open. On a 500-entry directory it
+  reads the whole directory and allocates about 86 KB per key, so a keypress
+  inside an `@` token is the most expensive local work in the prompt.
+
+The prompt path has one host round trip less too: while the known editor text
+has no `@`, a single printable key cannot open the completion token, so
+`prompt-arrow` skips `GetText` and the path scan for it.
+
+`scripts/bench.sh -bench CommandKind` narrows the run; `BENCH=RenderBody make
+bench` does the same through the Makefile.
 
 A live non-interactive run against Claude Haiku through OpenRouter exercised a
 tool call: the transcript held the user prompt, the assistant `bash` call, its

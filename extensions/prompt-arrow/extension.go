@@ -112,8 +112,33 @@ func (e *promptArrowEditor) HandleInput(data string) error {
 	if err := e.Editor.HandleInput(data); err != nil {
 		return err
 	}
-	e.refreshCompletion()
+	// GetText is a host round trip, and the completion scan is only useful
+	// while an "@" token is in the text. A plain printable key cannot start
+	// one when the known text has none, so typing costs one round trip less.
+	if e.mayNeedCompletion(data) {
+		e.refreshCompletion()
+	} else if e.text == "" {
+		// Render's empty() follows the known text. A skipped key still inserts
+		// a rune, and a one-rune insert into empty text is exactly data, so
+		// the placeholder must not come back over it.
+		e.remember(data)
+	}
 	return nil
+}
+
+// mayNeedCompletion reports whether a key can change or open the "@" token.
+// It is conservative: anything that edits more than one character, any
+// control key and any text already holding an "@" or an open list refreshes.
+func (e *promptArrowEditor) mayNeedCompletion(data string) bool {
+	if e.completion != nil || !e.known || strings.Contains(e.text, "@") {
+		return true
+	}
+	runes := []rune(data)
+	if len(runes) != 1 {
+		return true
+	}
+	r := runes[0]
+	return r == '@' || r < ' ' || r == 0x7f
 }
 
 // empty reports the last known text. GetText is a host round trip, so it is
