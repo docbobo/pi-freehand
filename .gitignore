@@ -4,3 +4,4 @@
 
 # Built Piglet Binaries and checksum sidecars (make output)
 /pig-*
+/.agents/skills

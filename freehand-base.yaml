@@ -33,4 +33,5 @@ themes:
 
 discovery:
   extensions: []
-  skills: []
+  # Let project skills (.agents/skills, .pig/skills) load; extensions stay locked down.
+  skills: [workspace]

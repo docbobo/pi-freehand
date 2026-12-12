@@ -333,18 +333,18 @@ For a digest that only changes when the Piglet's inputs change, use the
 extensions, and is recorded inside the binary. `pig piglet verify` also prints
 the per-extension component hashes.
 
-### Publish 0.1.7
+### Publish 0.1.8
 
 `freehand.yaml`, `freehand-gc.yaml` and `freehand-opencode.yaml` each set
-`release.version: 0.1.7` and extend `freehand-base.yaml`. The checked-in release
+`release.version: 0.1.8` and extend `freehand-base.yaml`. The checked-in release
 workflow builds `linux/amd64`, `linux/arm64` and `darwin/arm64` binaries for all
 three on native runners, attests them, and publishes three prefixed releases at
-the same commit when the umbrella tag `v0.1.7` is pushed:
+the same commit when the umbrella tag `v0.1.8` is pushed:
 
 ```text
-freehand/v0.1.7
-freehand-gc/v0.1.7
-freehand-opencode/v0.1.7
+freehand/v0.1.8
+freehand-gc/v0.1.8
+freehand-opencode/v0.1.8
 ```
 
 The signing key's public half is `freehand-signing-key.pub`; the private half is
@@ -352,8 +352,8 @@ the `PIGLET_SIGNING_KEY` repository secret (and `~/.pig/freehand.key` locally).
 
 ```sh
 gh secret set PIGLET_SIGNING_KEY -R docbobo/pi-freehand < ~/.pig/freehand.key
-git tag v0.1.7
-git push origin v0.1.7
+git tag v0.1.8
+git push origin v0.1.8
 ```
 
 A local dry run plans one release without uploading anything:
@@ -367,9 +367,9 @@ PIG_SOURCE_ROOT=/home/admin/src/PiG pig piglet publish ./freehand-gc.yaml \
 Install one of them on another machine with PiG 0.9.0:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/docbobo/pi-freehand/v0.1.7/freehand-signing-key.pub
+curl -fsSLO https://raw.githubusercontent.com/docbobo/pi-freehand/v0.1.8/freehand-signing-key.pub
 pig piglet trust add ./freehand-signing-key.pub
-pig piglet pull github:docbobo/pi-freehand/freehand-gc@0.1.7
+pig piglet pull github:docbobo/pi-freehand/freehand-gc@0.1.8
 ```
 
 Use `freehand` or `freehand-opencode` in place of `freehand-gc` for the other

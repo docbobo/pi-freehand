@@ -1,0 +1,153 @@
+# Finding things in code
+
+Prefer structural search over text search. Pick the tool by the shape of the
+question, not by habit. Never use `grep`/`fgrep`; use `rg` for text.
+
+| Question | Tool |
+| --- | --- |
+| "Which extension owns this behaviour?" | the extensions table below |
+| "Where does this word/string/file live?" | `rg` |
+| "What is this file called?" | `fd` |
+| "What is the tree shape to depth N?" | `fd -H -d N -E .git`, not `find` |
+| "What is in this directory, with sizes and modes?" | `ls -la` (or `fd -H -d 1 -x ls -ld`) |
+| "Every place this field is read or written?" | `semgrep` |
+| "Which branches/guards touch this condition?" | `semgrep` |
+| "Only inside this function/type, and not in tests?" | `semgrep` |
+| "Every assignment, call, or declaration of this shape?" | `ast-grep` |
+| "Where is this type/function/field declared?" | `ast-grep` |
+| "When did this behaviour change, and why?" | `git log -S`, `git show` |
+| "What is in this binary?" | `strings -a` |
+| "How does this 80-line function work?" | `sed -n 'A,Bp'` after locating it |
+
+## The extensions
+
+Five Go extensions live under `.pig/extensions/`, each its own module with the
+conventional `func Extension() *sdk.Extension` factory. Start here before
+searching the tree.
+
+| Extension | What it provides | Loaded by |
+| --- | --- | --- |
+| `freehand` | The rig's purpose: forced FreeHand prompt, `bash` tool, editable transcript, footer, and the full-screen tree UI. `ui.go` is the large one (~3,000 lines); the README's Files table maps the rest. | every Piglet, and plain `pig` |
+| `prompt-arrow` | The `› ` prompt gutter with aligned continuation lines, the empty-prompt placeholder, and `@` file completion. | all Piglets, via `freehand-base` |
+| `tokyo-night` | Embeds the four Tokyo Night theme JSONs, installs missing ones under `<config>/agent/themes/`, restores the selected variant, and adds `/tokyo-night`. The four themes are also declared as resources in `freehand-base.yaml`. | all Piglets, via `freehand-base` |
+| `gc-hooks` | Native port of Gas City's `gc-hooks.js`, hook for hook: prime, handoff, injected nudges and unread mail, plus transcript mirroring. | `freehand-gc`, `freehand-opencode` |
+| `opencode-console` | Connects an OpenCode workspace: model catalogs, instructions, skills, remote MCP servers, policy checks, console watches, and `/opencode-console`. | `freehand-opencode` |
+
+`codemode` also appears in `freehand-base.yaml`, but it ships with PiG and has
+no directory here.
+
+Only `freehand` is authored in this rig. The other four are copies:
+`prompt-arrow`, `tokyo-night` and `opencode-console` from `../pig-extensions/`,
+and `gc-hooks` from `../gc-hooks/.pig/extensions/gc-hooks`. Edit them in their
+source rig and run `make sync`; changes made under `.pig/extensions/` are
+overwritten. `make test` runs every module's tests against the SDK staged by
+the running `pig`.
+
+The FreeHand prompt exists twice: `.pig/freehand/prompt.md` (what a Piglet
+reads at runtime) and `.pig/extensions/freehand/assets/prompt.md` (embedded so
+a standalone Binary still has it). Keep the two byte-identical.
+
+## `rg` — discovery and free text
+
+Use it when you do not yet know the syntax you are looking for, and for
+material with no AST: Markdown, YAML, JSON, README tables, error strings,
+generated files, `.git` history via `git log -S`.
+
+- Exclude tests early: `--glob '!*_test.go'`.
+- `rg` skips hidden and git-ignored paths during traversal. `.pig/` is hidden
+  but tracked, not ignored (`git check-ignore .pig/settings.json` exits 1), so
+  the flag it needs is `--hidden`, not `--no-ignore`. In this tree `rg -l
+  freehand .` finds 8 files; `rg -l --hidden freehand .` finds 25. Naming the
+  hidden path explicitly also works: `rg pattern .pig` searches it. `-u`
+  covers hidden and ignored together.
+- A "no matches" answer from `rg` may mean "not searched". If a search looks
+  suspiciously thin, rerun with `--hidden` before believing it.
+
+## `fd` — names and tree shape
+
+`fd` is the default for "what is this called" and "what is the shape of this
+tree". It hides hidden paths by default, as `rg` does — and most of this rig
+lives under `.pig/`, so an unqualified `fd -e go` returns **nothing** here
+while `fd -H -e go` returns the extension tree. Pass `-H` unless you
+deliberately mean to skip `.pig`.
+
+- `fd -H -d 2 -E .git` replaces `find . -maxdepth 2 -not -path './.git*'`.
+- `fd` prints names only, never metadata. For sizes, modes and mtimes use
+  `ls -la`; for a whole level in one shot, `fd -H -d 1 -x ls -ld`.
+- Keep `find` for expressions `fd` cannot express: `-newer`, `-perm`,
+  `-empty`, and compound `-and`/`-or` predicates.
+
+## `ast-grep` — fast, exact node shapes
+
+Best for declarations and statement-level shapes; roughly 10x faster than
+semgrep on this tree.
+
+```sh
+ast-grep run -p '$X.Sections = $Y' -l go --globs '!*_test.go' .
+ast-grep run -p 'type $T struct { $$$F }' -l go .
+ast-grep run -p 'func ($R *$T) $N($$$A) { $$$B }' -l go .
+ast-grep run -p 'func $N($$$A) $R { $$$B }' -l go .   # with a return value
+```
+
+Limits, all of which fail silently with zero matches:
+
+- Patterns are parsed as statements. Bare expressions (`$S.field`,
+  `Key: $V`) are ERROR nodes; match the enclosing statement or use a rule
+  file with `kind:`.
+- Signatures need the shape: a pattern without `$R` misses every function
+  that returns something, and one with `$R` misses void functions.
+- Calls need their receiver: `$X.$M($$$A)`, not `$M($$$A)`.
+- Field access is `field_identifier`, not `identifier`; a rule on
+  `kind: identifier` will not see `s.field`.
+- `--globs`, not `--glob`. `-A/-B/-C` give surrounding lines; `--json`
+  gives exact ranges for a follow-up `sed`.
+
+## `semgrep` — use sites and scoping
+
+Best for "everywhere this field appears" and for multi-clause questions;
+it matches expressions anywhere, including inside `else if`, call arguments
+and assignments.
+
+```sh
+semgrep scan -e '$S.defaultSystemPrompt' --lang go --exclude '*_test.go' coding
+semgrep scan -e '$X.EmitBeforeAgentStart(...)' --lang go --exclude '*_test.go' coding
+```
+
+Scope with rule files:
+
+```yaml
+rules:
+  - id: setter
+    languages: [go]
+    message: sets the prompt mode
+    severity: INFO
+    patterns:
+      - pattern-inside: |
+          func ($R *$T) $N(...) { ... }
+      - pattern: $S.defaultSystemPrompt = $V
+```
+
+Limits:
+
+- `metavariable-regex` is a **full match**: use `.*name.*`, not `name`.
+- Rule files require `message:` and `severity:`.
+- Function patterns need the right variant: `func $N(...) $R { ... }` for
+  plain functions, `func ($R *$T) $N(...) { ... }` for methods.
+- It cannot match struct field declarations with `-e`; use `ast-grep`.
+- It obeys `.semgrepignore` and skips files >1 MB — check the scan summary
+  before trusting a zero result.
+- Slower (1–2 s here, much more for broad patterns) and can report the same
+  line twice; dedupe.
+- No docs, YAML or binaries.
+
+## Reading code
+
+Locate first, then read only the range: `semgrep`/`ast-grep` for the line
+number, `sed -n 'A,Bp'` for the body, `-A/-B/-C` when a few lines suffice.
+Do not `cat` a 2000-line file to find one function.
+
+## Cross-check
+
+Both structural tools return success with zero findings when a pattern is
+subtly wrong. Treat an empty or surprisingly small result as a bug in the
+query: rerun with `rg` or a looser pattern before believing it.
