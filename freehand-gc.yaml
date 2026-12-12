@@ -5,7 +5,7 @@ extends:
   source: local:./freehand-base.yaml
 
 release:
-  version: 0.1.6
+  version: 0.1.7
 
 extensions:
   - name: gc-hooks

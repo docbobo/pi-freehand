@@ -51,8 +51,9 @@ pig -ne --approve -e .pig/extensions/freehand -p "Your prompt"
 | `.pig/freehand/config.json` | optional: `bash_timeout_s` (default 120), `tool_output_max_chars` (default 40000) |
 | `scripts/test.sh` | runs the Go tests of every extension that has them against the SDK staged by `pig` |
 | `scripts/sync-extensions.sh` | re-copies `../pig-extensions/{prompt-arrow,tokyo-night,opencode-console}` and `../gc-hooks/.pig/extensions/gc-hooks` into `.pig/extensions/`, then validates the Piglets |
-| `scripts/patch-pig.sh` | applies `patches/pig-native-selector-prompts.patch` to `PIG_SOURCE_ROOT` idempotently |
+| `scripts/patch-pig.sh` | applies the two PiG patches below to `PIG_SOURCE_ROOT` idempotently |
 | `patches/pig-native-selector-prompts.patch` | makes PiG native editor-slot selectors report `ui_prompt_start`/`ui_prompt_end` |
+| `patches/pig-session-replacement-from-editor.patch` | lets `/new`, `/resume`, `/fork` and `/clone` typed into the delegated prompt return the editor host call that runs them |
 | `.pig/extensions/gc-hooks/` | native port of Gas City's `.pi/extensions/gc-hooks.js` |
 | `.pig/extensions/opencode-console/` | native port of OpenCode Console |
 | `freehand-base.yaml` | shared source: prompt, `bash` plus a `codemode` scope entry over it, no discovery, Tokyo Night themes |
@@ -299,6 +300,23 @@ workflow applies it to its PiG checkout before building. The `freehand`
 extension polls the dock height and always ends its frame above it, so it never
 hides — not for `/tree`, not for a cancelled selector, not for a paste.
 
+### Session replacement patch
+
+A delegated editor component (prompt-arrow's) runs every key inside a host
+call: the component calls its base editor's `handleInput`, the host handles the
+key, and the reply waits until that returns. When the key submits `/new`,
+`/resume`, `/fork` or `/clone`, the host starts a session replacement, whose
+teardown cancels that same host call and then waits for the extension process to
+exit. The process is still waiting for the call, so `/new` stops there: the
+session never replaces and the UI keeps the old one.
+
+`patches/pig-session-replacement-from-editor.patch` makes a delegated editor's
+base call return on that cancellation instead of waiting for the owner loop that
+is running the replacement. The work the loop already started still finishes;
+only the host call that must release the extension process returns. `make`
+applies it after the dock height patch, and the release workflow applies it to
+its PiG checkout as well.
+
 ### Checksums
 
 Each build also writes `<out>.sha256` beside the binary, and the script prints
@@ -315,18 +333,18 @@ For a digest that only changes when the Piglet's inputs change, use the
 extensions, and is recorded inside the binary. `pig piglet verify` also prints
 the per-extension component hashes.
 
-### Publish 0.1.6
+### Publish 0.1.7
 
 `freehand.yaml`, `freehand-gc.yaml` and `freehand-opencode.yaml` each set
-`release.version: 0.1.6` and extend `freehand-base.yaml`. The checked-in release
+`release.version: 0.1.7` and extend `freehand-base.yaml`. The checked-in release
 workflow builds `linux/amd64`, `linux/arm64` and `darwin/arm64` binaries for all
 three on native runners, attests them, and publishes three prefixed releases at
-the same commit when the umbrella tag `v0.1.6` is pushed:
+the same commit when the umbrella tag `v0.1.7` is pushed:
 
 ```text
-freehand/v0.1.6
-freehand-gc/v0.1.6
-freehand-opencode/v0.1.6
+freehand/v0.1.7
+freehand-gc/v0.1.7
+freehand-opencode/v0.1.7
 ```
 
 The signing key's public half is `freehand-signing-key.pub`; the private half is
@@ -334,8 +352,8 @@ the `PIGLET_SIGNING_KEY` repository secret (and `~/.pig/freehand.key` locally).
 
 ```sh
 gh secret set PIGLET_SIGNING_KEY -R docbobo/pi-freehand < ~/.pig/freehand.key
-git tag v0.1.6
-git push origin v0.1.6
+git tag v0.1.7
+git push origin v0.1.7
 ```
 
 A local dry run plans one release without uploading anything:
@@ -349,9 +367,9 @@ PIG_SOURCE_ROOT=/home/admin/src/PiG pig piglet publish ./freehand-gc.yaml \
 Install one of them on another machine with PiG 0.9.0:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/docbobo/pi-freehand/v0.1.6/freehand-signing-key.pub
+curl -fsSLO https://raw.githubusercontent.com/docbobo/pi-freehand/v0.1.7/freehand-signing-key.pub
 pig piglet trust add ./freehand-signing-key.pub
-pig piglet pull github:docbobo/pi-freehand/freehand-gc@0.1.6
+pig piglet pull github:docbobo/pi-freehand/freehand-gc@0.1.7
 ```
 
 Use `freehand` or `freehand-opencode` in place of `freehand-gc` for the other

@@ -1,0 +1,113 @@
+diff --git a/internal/codingagent/interactive_rebind.go b/internal/codingagent/interactive_rebind.go
+index 1679c801..7c32d7f2 100644
+--- a/internal/codingagent/interactive_rebind.go
++++ b/internal/codingagent/interactive_rebind.go
+@@ -19,10 +19,22 @@ func (m *InteractiveMode) runOnMainAndWait(ctx context.Context, work func() erro
+ 	return m.runOnMainAndWaitUnless(ctx, nil, nil, work)
+ }
+ 
++// runOnMainAndWaitAbandonStarted is runOnMainAndWait for a host call whose context can end while the owner loop is already running its work. A
++// delegated editor's key press reaches /new, and the replacement's teardown cancels the host call that is running it: Shutdown then waits for the
++// call to return, and the call waits for the loop to finish the very replacement that waits for it. The caller gets the cancellation immediately;
++// the buffered result needs no reader, so the loop may finish the work afterwards.
++func (m *InteractiveMode) runOnMainAndWaitAbandonStarted(ctx context.Context, work func() error) error {
++	return m.runOnMainAndWaitMode(ctx, nil, nil, true, work)
++}
++
+ // runOnMainAndWaitUnless is runOnMainAndWait for a caller that holds a lock the owner loop may be waiting for: when abandon closes before the loop has
+ // started the operation, the caller abandons it (errOwnerLoopLeft) and runs the work itself, as the loop no longer serves tasks. giveUp, when it fires
+ // before the loop started the operation, abandons it as errOwnerLoopBlocked: the loop is stuck, and the caller must not touch the UI it owns.
+ func (m *InteractiveMode) runOnMainAndWaitUnless(ctx context.Context, abandon <-chan struct{}, giveUp <-chan time.Time, work func() error) error {
++	return m.runOnMainAndWaitMode(ctx, abandon, giveUp, false, work)
++}
++
++func (m *InteractiveMode) runOnMainAndWaitMode(ctx context.Context, abandon <-chan struct{}, giveUp <-chan time.Time, abandonStarted bool, work func() error) error {
+ 	if m.onOwnerLoop() {
+ 		// Queueing and waiting from the owner loop would wait for work only this goroutine can run.
+ 		if err := ctx.Err(); err != nil {
+@@ -53,6 +65,9 @@ func (m *InteractiveMode) runOnMainAndWaitUnless(ctx context.Context, abandon <-
+ 	case err := <-result:
+ 		return err
+ 	case <-ctx.Done():
++		if abandonStarted {
++			return context.Cause(ctx)
++		}
+ 		if claimed.CompareAndSwap(false, true) {
+ 			return context.Cause(ctx)
+ 		}
+diff --git a/internal/codingagent/remote_editor.go b/internal/codingagent/remote_editor.go
+index 879455cf..f6efbad5 100644
+--- a/internal/codingagent/remote_editor.go
++++ b/internal/codingagent/remote_editor.go
+@@ -526,10 +526,12 @@ func (m *InteractiveMode) publishExtensionKeybindings() {
+ 
+ var _ extension.RemoteEditorBaseHost = (*remoteEditor)(nil)
+ 
+-// EditorBase runs one base-editor operation of a delegated component on the owner loop.
++// EditorBase runs one base-editor operation of a delegated component on the owner loop. A key handled here can start a session replacement, which
++// cancels this call while the loop is in it; it must then return instead of waiting for the loop, or the old session's Shutdown waits for the
++// extension process that waits for this call.
+ func (h *remoteEditor) EditorBase(ctx context.Context, op string, args json.RawMessage) (json.RawMessage, error) {
+ 	var result json.RawMessage
+-	err := h.m.runOnMainAndWait(ctx, func() error {
++	err := h.m.runOnMainAndWaitAbandonStarted(ctx, func() error {
+ 		if !h.current() {
+ 			return errors.New("the editor component is no longer installed")
+ 		}
+diff --git a/internal/codingagent/runonmain_abandon_started_test.go b/internal/codingagent/runonmain_abandon_started_test.go
+new file mode 100644
+index 00000000..c9b1c20e
+--- /dev/null
++++ b/internal/codingagent/runonmain_abandon_started_test.go
+@@ -0,0 +1,51 @@
++package codingagent
++
++import (
++	"context"
++	"errors"
++	"testing"
++	"testing/synctest"
++)
++
++// A delegated editor's handleInput call runs /new, and the replacement's
++// teardown cancels that same host call while the owner loop is still inside
++// it. The call must return on the cancellation instead of waiting for the
++// loop: the loop's Shutdown waits for the call, so waiting deadlocks /new.
++func TestRunOnMainAbandonStartedReturnsWhenCanceledInWork(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		m := newRunOnMainProbe(t)
++		ctx, cancel := context.WithCancel(context.Background())
++		defer cancel()
++		m.runCtx = ctx
++
++		loopDone := make(chan struct{})
++		go m.drainLoop(ctx, loopDone)
++
++		workStarted := make(chan struct{})
++		release := make(chan struct{})
++		returned := make(chan error, 1)
++		go func() {
++			returned <- m.runOnMainAndWaitAbandonStarted(ctx, func() error {
++				close(workStarted)
++				<-release
++				return nil
++			})
++		}()
++
++		<-workStarted // the loop claimed the work and is inside it
++		cancel()
++		synctest.Wait()
++		select {
++		case err := <-returned:
++			if !errors.Is(err, context.Canceled) {
++				t.Fatalf("runOnMainAndWaitAbandonStarted = %v, want context.Canceled", err)
++			}
++		default:
++			t.Fatal("the call waited for work the loop was still running")
++		}
++
++		close(release)
++		synctest.Wait()
++		<-loopDone
++	})
++}
