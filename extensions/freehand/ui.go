@@ -13,8 +13,8 @@ import (
 	"time"
 	"unicode"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
-	sdktui "github.com/MichaelKinsy/PiG/extensions/sdk/tui"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
+	sdktui "github.com/Pi-in-Go/PiG/extensions/sdk/tui"
 )
 
 // The thread: a user turn hangs off one vertical line; each step is a branch,

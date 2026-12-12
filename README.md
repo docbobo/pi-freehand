@@ -15,7 +15,7 @@
 
 `pig-freehand` rebuilds [Microsoft Research's
 FreeHand](https://github.com/microsoft/FreeHand) as a
-[PiG](https://github.com/MichaelKinsy/PiG) Piglet: one fused Go binary that keeps
+[PiG](https://github.com/Pi-in-Go/PiG) Piglet: one fused Go binary that keeps
 FreeHand's harness and runs it on PiG's runtime. It belongs beside
 [`pig-opencode`](https://github.com/Pi-in-Go/pig-opencode) and
 [`pig-codex`](https://github.com/Pi-in-Go/pig-codex) — ports that take a harness
@@ -70,13 +70,13 @@ None of them sets a model; it comes from global settings, project settings or
 
 Releases are built for `linux/amd64`, `linux/arm64` and `darwin/arm64` on
 native runners, signed, attested, and published as three prefixed releases.
-Set `OWNER` and `REPO` to the repository that published them. With PiG 0.9.0:
+Set `OWNER` and `REPO` to the repository that published them. With PiG 0.9.5:
 
 ```sh
 OWNER=your-org REPO=pig-freehand
-curl -fsSLO "https://raw.githubusercontent.com/$OWNER/$REPO/v0.1.12/freehand-signing-key.pub"
+curl -fsSLO "https://raw.githubusercontent.com/$OWNER/$REPO/v0.1.13/freehand-signing-key.pub"
 pig piglet trust add ./freehand-signing-key.pub
-pig piglet pull "github:$OWNER/$REPO/freehand-gc@0.1.12"
+pig piglet pull "github:$OWNER/$REPO/freehand-gc@0.1.13"
 ```
 
 Use `freehand` or `freehand-opencode` in place of `freehand-gc` for the other
@@ -399,10 +399,10 @@ a shipped Binary. The Makefile also drives the other scripts: `make sync`,
 `make test`, and `make clean`.
 
 A native build compiles against the PiG source, so it needs a checkout of the
-PiG tag this binary reports (`pig version`; currently v0.9.0):
+PiG tag this binary reports (`pig version`; currently v0.9.5):
 
 ```sh
-git clone --depth 1 --branch v0.9.0 https://github.com/MichaelKinsy/PiG /home/admin/src/PiG
+git clone --depth 1 --branch v0.9.5 https://github.com/Pi-in-Go/PiG /home/admin/src/PiG
 pig piglet keygen ~/.pig/freehand.key
 ```
 
@@ -415,7 +415,7 @@ source checkout and writes a launcher that runs the selected Piglet by path
 
 ### Dock height patch
 
-PiG 0.9.0 draws its native editor-slot selectors (`/model`, `/thinking`,
+PiG 0.9.5 draws its native editor-slot selectors (`/model`, `/thinking`,
 `/settings`, `/tree`, `/login`, …) in the input dock, below the transcript, and
 never tells an extension how tall that dock is. A full-screen overlay has to
 leave those rows free; without a report it estimated the dock from the editor
@@ -459,22 +459,22 @@ sha256sum -c pig-freehand-gc.sha256
 
 For a digest that only changes when the Piglet's inputs change, use the
 `piglet definition:` line that `pig piglet verify` prints (currently
-`sha256:ccbcb4ff…`). That digest covers the Piglet, its base and the resolved
+`sha256:f7548e69…`). That digest covers the Piglet, its base and the resolved
 extensions, and is recorded inside the binary. `pig piglet verify` also prints
 the per-extension component hashes.
 
-### Publish 0.1.12
+### Publish 0.1.13
 
 `freehand.yaml`, `freehand-gc.yaml` and `freehand-opencode.yaml` each set
-`release.version: 0.1.12` and extend `freehand-base.yaml`. The checked-in release
+`release.version: 0.1.13` and extend `freehand-base.yaml`. The checked-in release
 workflow builds `linux/amd64`, `linux/arm64` and `darwin/arm64` binaries for all
 three on native runners, attests them, and publishes three prefixed releases at
-the same commit when the umbrella tag `v0.1.12` is pushed:
+the same commit when the umbrella tag `v0.1.13` is pushed:
 
 ```text
-freehand/v0.1.12
-freehand-gc/v0.1.12
-freehand-opencode/v0.1.12
+freehand/v0.1.13
+freehand-gc/v0.1.13
+freehand-opencode/v0.1.13
 ```
 
 The signing key's public half is `freehand-signing-key.pub`; the private half is
@@ -483,8 +483,8 @@ the `PIGLET_SIGNING_KEY` repository secret (and `~/.pig/freehand.key` locally).
 ```sh
 OWNER=your-org REPO=pig-freehand
 gh secret set PIGLET_SIGNING_KEY -R "$OWNER/$REPO" < ~/.pig/freehand.key
-git tag v0.1.12
-git push origin v0.1.12
+git tag v0.1.13
+git push origin v0.1.13
 ```
 
 A local dry run plans one release without uploading anything:
@@ -495,13 +495,13 @@ PIG_SOURCE_ROOT=/home/admin/src/PiG pig piglet publish ./freehand-gc.yaml \
   --sign-key ~/.pig/freehand.key
 ```
 
-Install one of them on another machine with PiG 0.9.0:
+Install one of them on another machine with PiG 0.9.5:
 
 ```sh
 OWNER=your-org REPO=pig-freehand
-curl -fsSLO "https://raw.githubusercontent.com/$OWNER/$REPO/v0.1.12/freehand-signing-key.pub"
+curl -fsSLO "https://raw.githubusercontent.com/$OWNER/$REPO/v0.1.13/freehand-signing-key.pub"
 pig piglet trust add ./freehand-signing-key.pub
-pig piglet pull "github:$OWNER/$REPO/freehand-gc@0.1.12"
+pig piglet pull "github:$OWNER/$REPO/freehand-gc@0.1.13"
 ```
 
 Use `freehand` or `freehand-opencode` in place of `freehand-gc` for the other
@@ -693,5 +693,5 @@ Unofficial port of [microsoft/FreeHand](https://github.com/microsoft/FreeHand)
 FreeHand's prompt and runtime behaviour are adapted from upstream, and the
 runtime prompt is kept byte-identical to upstream apart from its two
 placeholders. The Go extensions, Piglet manifests, UI and theme are this rig's.
-PiG is [MichaelKinsy/PiG](https://github.com/MichaelKinsy/PiG); the host's
+PiG is [Pi-in-Go/PiG](https://github.com/Pi-in-Go/PiG); the host's
 license covers the Piglet runtime around this port.

@@ -46,7 +46,7 @@ on:
         description: Repository that holds the PiG source
         required: false
         type: string
-        default: MichaelKinsy/PiG
+        default: Pi-in-Go/PiG
       tag-prefix:
         description: GitHub tag namespace for this Piglet, such as freehand/
         required: false

@@ -51,9 +51,9 @@ module upx-sign
 
 go ${go_version}
 
-require github.com/MichaelKinsy/PiG v0.0.0
+require github.com/Pi-in-Go/PiG v0.0.0
 
-replace github.com/MichaelKinsy/PiG => $pig_source_root
+replace github.com/Pi-in-Go/PiG => $pig_source_root
 GOMOD
 (cd "$tmp" && GOWORK=off GOFLAGS=-mod=mod GOTOOLCHAIN=local "$go" build -o upx-sign .)
 

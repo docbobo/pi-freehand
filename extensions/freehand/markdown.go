@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
-	sdktui "github.com/MichaelKinsy/PiG/extensions/sdk/tui"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
+	sdktui "github.com/Pi-in-Go/PiG/extensions/sdk/tui"
 )
 
 // markdownRenderer draws the Markdown subset FreeHand's terminal thread uses.

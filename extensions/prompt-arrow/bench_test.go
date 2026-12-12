@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"testing"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // benchDir fills a temporary directory the size of a working tree's root and
