@@ -129,3 +129,14 @@ func TestInputSubmittedPaintsOnlyFreshUserInput(t *testing.T) {
 		})
 	}
 }
+
+func TestNativePromptSkipsCustomOverlays(t *testing.T) {
+	for _, kind := range []string{"select", "confirm", "input", "editor"} {
+		if !nativePrompt(map[string]any{"kind": kind}) {
+			t.Errorf("nativePrompt(%q) = false, want true", kind)
+		}
+	}
+	if nativePrompt(map[string]any{"kind": "custom"}) {
+		t.Error("a custom prompt (this overlay) must not hide itself")
+	}
+}

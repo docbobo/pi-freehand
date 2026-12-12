@@ -147,7 +147,35 @@ func Extension() *sdk.Extension {
 	registerPromptArrow(e)
 	registerUIEvents(e, host)
 	registerInputEvent(e, host)
+	registerUIPromptEvents(e, host)
 	return e
+}
+
+// registerUIPromptEvents steps aside for a native selector. Pi's selectors —
+// the session tree, model picker, session picker — take the editor slot, so a
+// full-screen overlay would cover them. They are reported as ui_prompt scopes:
+// hide the overlay while one is open, and put it back on the prompt's end.
+func registerUIPromptEvents(e *sdk.Extension, host *uiHost) {
+	e.OnEvent(sdk.EventUIPromptStart, func(_ sdk.Context, data map[string]any) (any, error) {
+		if u := host.get(); u != nil && nativePrompt(data) {
+			_ = u.setNativePromptOpen(true)
+		}
+		return nil, nil
+	})
+	e.OnEvent(sdk.EventUIPromptEnd, func(ctx sdk.Context, data map[string]any) (any, error) {
+		if u := host.get(); u != nil && nativePrompt(data) {
+			_ = u.setNativePromptOpen(false)
+			u.refreshEmptyPrompt(ctx)
+		}
+		return nil, nil
+	})
+}
+
+// nativePrompt reports a dialog that takes the editor slot. A custom prompt is
+// an overlay like this one (this one, when it mounts), which must not hide
+// itself.
+func nativePrompt(data map[string]any) bool {
+	return stringValue(data["kind"]) != "custom"
 }
 
 // registerInputEvent paints the user's prompt when the host takes a

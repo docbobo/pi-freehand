@@ -2,6 +2,7 @@ package freehandui
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -656,6 +657,39 @@ func (u *uiState) setSize(ctx sdk.Context) {
 	u.width, u.height = ctx.Width(), ctx.Height()
 	u.cache.invalidate(contentChanged)
 	u.mu.Unlock()
+}
+
+// setNativePromptOpen hides the overlay while a native selector owns the
+// editor slot, so the selector is visible; showing it again redraws the
+// thread when the selector closes.
+func (u *uiState) setNativePromptOpen(open bool) error {
+	u.mu.Lock()
+	handle := u.handle
+	u.mu.Unlock()
+	if handle == nil {
+		return errors.New("no overlay handle")
+	}
+	err := handle.SetHidden(open)
+	if !open {
+		u.touch()
+	}
+	return err
+}
+
+// refreshEmptyPrompt renders an empty editor again. Restoring the editor slot
+// puts the host's stock editor back, which has no "› " gutter or placeholder
+// of its own; setting the same empty text asks this extension's component to
+// draw the restored prompt. A draft is left alone: setting it would move the
+// cursor to its end.
+func (u *uiState) refreshEmptyPrompt(ctx sdk.Context) {
+	// The selector's restore runs after ui_prompt_end, so give it a moment.
+	time.AfterFunc(50*time.Millisecond, func() {
+		text, err := ctx.GetEditorText()
+		if err != nil || strings.TrimSpace(text) != "" {
+			return
+		}
+		ctx.SetEditorText(text)
+	})
 }
 
 // inputSubmitted paints a prompt the host has taken, before its user message
