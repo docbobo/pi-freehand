@@ -158,13 +158,13 @@ func Extension() *sdk.Extension {
 func registerUIPromptEvents(e *sdk.Extension, host *uiHost) {
 	e.OnEvent(sdk.EventUIPromptStart, func(_ sdk.Context, data map[string]any) (any, error) {
 		if u := host.get(); u != nil && nativePrompt(data) {
-			_ = u.setNativePromptOpen(true)
+			u.setNativePromptOpen(true)
 		}
 		return nil, nil
 	})
 	e.OnEvent(sdk.EventUIPromptEnd, func(ctx sdk.Context, data map[string]any) (any, error) {
 		if u := host.get(); u != nil && nativePrompt(data) {
-			_ = u.setNativePromptOpen(false)
+			u.setNativePromptOpen(false)
 			u.refreshEmptyPrompt(ctx)
 		}
 		return nil, nil

@@ -2,7 +2,6 @@ package freehandui
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -118,6 +117,9 @@ type uiState struct {
 	cost              float64
 	lastContextTokens *float64
 	contextEst        *float64
+	// nativePrompt is set while a native selector owns the editor slot; the
+	// overlay draws nothing then, so the selector is visible.
+	nativePrompt bool
 
 	flash      string
 	flashUntil time.Time
@@ -408,6 +410,12 @@ func (c *overlayComponent) Render(width int) []string {
 		return nil
 	}
 	u := c.u
+	u.mu.Lock()
+	nativePrompt := u.nativePrompt
+	u.mu.Unlock()
+	if nativePrompt {
+		return nil
+	}
 	// The height is local SDK state, safe to read here. The dock needs a host
 	// call, which renders must not make: the host waits for this frame.
 	u.refreshLiveHeight()
@@ -659,21 +667,14 @@ func (u *uiState) setSize(ctx sdk.Context) {
 	u.mu.Unlock()
 }
 
-// setNativePromptOpen hides the overlay while a native selector owns the
-// editor slot, so the selector is visible; showing it again redraws the
-// thread when the selector closes.
-func (u *uiState) setNativePromptOpen(open bool) error {
+// setNativePromptOpen steps the overlay out of the way while a native selector
+// owns the editor slot: an empty frame paints nothing, so the selector is
+// visible. The overlay handle's SetHidden leaves the last frame on screen.
+func (u *uiState) setNativePromptOpen(open bool) {
 	u.mu.Lock()
-	handle := u.handle
+	u.nativePrompt = open
 	u.mu.Unlock()
-	if handle == nil {
-		return errors.New("no overlay handle")
-	}
-	err := handle.SetHidden(open)
-	if !open {
-		u.touch()
-	}
-	return err
+	u.touch()
 }
 
 // refreshEmptyPrompt renders an empty editor again. Restoring the editor slot
