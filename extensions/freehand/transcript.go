@@ -66,6 +66,13 @@ type state struct {
 	nextID          int
 	compacting      bool
 	resetFromBranch bool
+	// The context block FreeHand puts before the first user message. It is
+	// built once from the context files and skills PiG loaded, then prepended
+	// to the first user message this session sends.
+	contextPending  bool
+	contextCaptured bool
+	contextFiles    []promptContextFile
+	contextSkills   []sdk.SystemPromptSkill
 	// FreeHand's two sources for the meter's context figure: the last request's
 	// real prompt tokens, and the estimate that replaces it after an edit until
 	// the next request reports real usage again.
@@ -86,6 +93,10 @@ func (s *state) reset() {
 	s.nextID = 1
 	s.compacting = false
 	s.resetFromBranch = false
+	s.contextPending = false
+	s.contextCaptured = false
+	s.contextFiles = nil
+	s.contextSkills = nil
 	s.lastContextTokens = nil
 	s.contextEst = nil
 	s.ui = newUIState()

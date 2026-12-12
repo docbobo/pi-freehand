@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"runtime"
-	"strings"
 	"time"
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
@@ -116,6 +115,11 @@ func Extension() *sdk.Extension {
 		if options == nil {
 			return nil, errors.New("freehand: before_agent_start has no systemPromptOptions")
 		}
+		if !s.contextCaptured {
+			s.contextFiles = contextFilesFromOptions(options["contextFiles"])
+			s.contextSkills = skillsFromOptions(options["skills"])
+			s.contextCaptured = true
+		}
 		// Forcing the prompt replaces the section-built one, so carry over the
 		// sections another extension authored (Gas City's gc-hooks, for one).
 		prompt = appendExtraSections(prompt, options)
@@ -171,6 +175,8 @@ func Extension() *sdk.Extension {
 			s.lastGood = cloneMessages(s.items)
 			s.extraSinceGood = nil
 			s.poolLen = len(pool)
+			s.contextPending = true
+			s.injectContext(ctx)
 			if len(s.items) > 0 {
 				s.writeTranscript(ctx)
 			}
@@ -203,7 +209,8 @@ func Extension() *sdk.Extension {
 		if adopted {
 			s.contextEst = estimateTokens(s.lastContextTokens, before, s.items)
 		}
-		if added > 0 || adopted {
+		injected := s.injectContext(ctx)
+		if added > 0 || adopted || injected {
 			s.writeTranscript(ctx)
 		}
 		if adopted {
@@ -427,105 +434,29 @@ func findErrorEntry(ctx sdk.Context) (string, string, bool) {
 }
 
 // basePromptSections are the sections PiG builds from settings, tools, project
-// rules, docs and the active Piglet. Anything else was authored by another
-// extension and would be lost when this extension forces the full prompt. cwd
-// is not among them: FreeHand's prompt never names the directory, so without
-// PiG's <cwd> section the model has to guess it and anchors commands with a cd
-// prefix.
+// rules, docs and the active Piglet. PiG's project_context, cwd, skills and
+// mcp_servers sections are also dropped: FreeHand puts that material before
+// the first user message instead of in the system prompt. Anything else was
+// authored by another extension (Gas City's gas_city, for one) and would be
+// lost when this extension forces the full prompt.
 var basePromptSections = map[string]bool{
 	"preamble": true, "tools": true, "rules": true, "docs": true,
-	"addendum": true,
+	"addendum": true, "project_context": true, "cwd": true, "skills": true,
+	"mcp_servers": true,
 }
 
 // appendExtraSections carries over the prompt sections another extension
-// authored (Gas City's gc-hooks, for one) and the project's context files.
-// before_agent_start options hold the context files, not PiG's built sections,
-// so a forced prompt must build the project_context section itself; otherwise
-// the model never sees the project's AGENTS.md or CLAUDE.md.
+// authored (Gas City's gc-hooks, for one). The context files and skills are
+// not among them: they go into the first user message, as upstream does.
 func appendExtraSections(prompt string, options map[string]any) string {
 	sections, _ := options["sections"].(*sdk.SystemPromptSections)
-	hasProjectContext, hasCwd := false, false
 	if sections != nil {
 		for _, section := range *sections {
 			if basePromptSections[section.Name] || section.Value == "" {
 				continue
 			}
-			switch section.Name {
-			case "project_context":
-				hasProjectContext = true
-			case "cwd":
-				hasCwd = true
-			}
 			prompt += "\n\n" + section.Value
 		}
 	}
-	if !hasProjectContext {
-		if section := projectContextSection(options["contextFiles"]); section != "" {
-			prompt += "\n\n" + section
-		}
-	}
-	// A host that did not build sections still knows the directory. The section
-	// matches PiG's own <cwd>: the path alone, with Windows separators as
-	// slashes.
-	if !hasCwd {
-		if cwd := stringValue(options["cwd"]); cwd != "" {
-			prompt += "\n\n<cwd>\n" + strings.ReplaceAll(cwd, `\`, "/") + "\n</cwd>"
-		}
-	}
 	return prompt
-}
-
-// projectContextSection renders the loaded context files in the shape of PiG's
-// project_context section: the AGENTS.md and CLAUDE.md files the prompt would
-// otherwise carry.
-func projectContextSection(raw any) string {
-	files := contextFilesFromOptions(raw)
-	parts := make([]string, 0, len(files)+1)
-	parts = append(parts, "Project-specific instructions and guidelines:")
-	for _, file := range files {
-		if file.path == "" && file.content == "" {
-			continue
-		}
-		parts = append(parts, `<project_instructions path="`+file.path+`">`+"\n"+file.content+"\n</project_instructions>")
-	}
-	if len(parts) == 1 {
-		return ""
-	}
-	return "<project_context>\n" + strings.Join(parts, "\n\n") + "\n</project_context>"
-}
-
-type promptContextFile struct{ path, content string }
-
-// contextFilesFromOptions accepts the shape the before_agent_start event
-// carries: the SDK type, or the decoded JSON list of {path, content} objects.
-func contextFilesFromOptions(raw any) []promptContextFile {
-	switch files := raw.(type) {
-	case []sdk.SystemPromptContextFile:
-		out := make([]promptContextFile, 0, len(files))
-		for _, file := range files {
-			out = append(out, promptContextFile{path: file.Path, content: file.Content})
-		}
-		return out
-	case []map[string]any:
-		return contextFilesFromMaps(files)
-	case []any:
-		maps := make([]map[string]any, 0, len(files))
-		for _, entry := range files {
-			if values, ok := entry.(map[string]any); ok {
-				maps = append(maps, values)
-			}
-		}
-		return contextFilesFromMaps(maps)
-	}
-	return nil
-}
-
-func contextFilesFromMaps(files []map[string]any) []promptContextFile {
-	out := make([]promptContextFile, 0, len(files))
-	for _, file := range files {
-		path, _ := file["path"].(string)
-		content, _ := file["content"].(string)
-		out = append(out, promptContextFile{path: path, content: content})
-	}
-	return out
 }

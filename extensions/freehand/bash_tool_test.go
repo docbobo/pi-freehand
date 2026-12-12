@@ -10,7 +10,7 @@ import (
 )
 
 func TestRunBashCommandReportsExitAndOutput(t *testing.T) {
-	output, code, killed, _ := runBashCommand(t.TempDir(), "printf hi; exit 3", 5*time.Second, nil)
+	output, code, killed, _ := runBashCommand(t.TempDir(), "printf hi; exit 3", "", 5*time.Second, nil)
 	if !strings.Contains(output, "hi") || code != 3 || killed {
 		t.Fatalf("output=%q code=%d killed=%v", output, code, killed)
 	}
@@ -18,7 +18,7 @@ func TestRunBashCommandReportsExitAndOutput(t *testing.T) {
 
 func TestRunBashCommandKillsAtTimeout(t *testing.T) {
 	started := time.Now()
-	_, _, killed, seconds := runBashCommand(t.TempDir(), "sleep 5", 100*time.Millisecond, nil)
+	_, _, killed, seconds := runBashCommand(t.TempDir(), "sleep 5", "", 100*time.Millisecond, nil)
 	if !killed || seconds > 3 {
 		t.Fatalf("killed=%v seconds=%.2f", killed, seconds)
 	}
@@ -109,8 +109,148 @@ func TestBashWorkingDirectoryRejectsAMissingOrFileDirectory(t *testing.T) {
 
 func TestRunBashCommandRunsInTheGivenDirectory(t *testing.T) {
 	directory := t.TempDir()
-	output, code, killed, _ := runBashCommand(directory, "pwd", 5*time.Second, nil)
+	output, code, killed, _ := runBashCommand(directory, "pwd", "", 5*time.Second, nil)
 	if code != 0 || killed || strings.TrimSpace(output) != directory {
 		t.Fatalf("pwd in %q = %q, code %d, killed %v", directory, output, code, killed)
+	}
+}
+
+func TestSplitCdPrefix(t *testing.T) {
+	accepted := []struct {
+		command   string
+		directory string
+		rest      string
+	}{
+		{"cd /tmp && ls", "/tmp", "ls"},
+		{"  cd build; make -j", "build", "make -j"},
+		{`cd "my dir" && ls`, "my dir", "ls"},
+		{`cd 'single dir' ; ls`, "single dir", "ls"},
+		{`cd ./a\ b && ls`, "./a b", "ls"},
+		{"cd ~/src && ls", "~/src", "ls"},
+		{"cd /tmp && \\\n  ls", "/tmp", "ls"},
+		{"cd /tmp && printf 'a && b'", "/tmp", "printf 'a && b'"},
+	}
+	for _, test := range accepted {
+		directory, rest, ok := splitCdPrefix(test.command)
+		if !ok || directory != test.directory || rest != test.rest {
+			t.Errorf("splitCdPrefix(%q) = %q, %q, %v; want %q, %q, true",
+				test.command, directory, rest, ok, test.directory, test.rest)
+		}
+	}
+
+	rejected := []string{
+		"",
+		"cd",
+		"cd /tmp",
+		"cd /tmp && ",
+		"cd /tmp || ls",
+		`cd "$HOME" && ls`,
+		"cd $(pwd) && ls",
+		"cd - && ls",
+		"cd -- && ls",
+		"cd -P /tmp && ls",
+		"cd -- /tmp && ls",
+		"cd ~root && ls",
+		"cd #comment && ls",
+		"cd /tmp >/dev/null && ls",
+		`cd '~/src' && ls`,
+		"echo cd /tmp && ls",
+	}
+	for _, command := range rejected {
+		if directory, rest, ok := splitCdPrefix(command); ok {
+			t.Errorf("splitCdPrefix(%q) = %q, %q, true; want translation refused",
+				command, directory, rest)
+		}
+	}
+}
+
+func TestResolveBashInvocationAppliesALeadingCd(t *testing.T) {
+	session := t.TempDir()
+	sub := filepath.Join(session, "sub")
+	if err := os.MkdirAll(filepath.Join(sub, "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	directory, command, previous, err := resolveBashInvocation(session, "", "cd sub && pwd")
+	if err != nil || directory != sub || command != "pwd" || previous != session {
+		t.Fatalf("resolveBashInvocation = %q, %q, %q, %v; want %q, %q, %q",
+			directory, command, previous, err, sub, "pwd", session)
+	}
+
+	// The cd is relative to cwd when both are given, as it would be in bash.
+	directory, command, previous, err = resolveBashInvocation(session, "sub", "cd nested; pwd")
+	if err != nil || directory != filepath.Join(sub, "nested") || command != "pwd" || previous != sub {
+		t.Fatalf("resolveBashInvocation with cwd = %q, %q, %q, %v", directory, command, previous, err)
+	}
+
+	// An absolute cd ignores both.
+	directory, command, previous, err = resolveBashInvocation(session, "sub", "cd /tmp && pwd")
+	if err != nil || directory != "/tmp" || command != "pwd" || previous != sub {
+		t.Fatalf("resolveBashInvocation absolute = %q, %q, %q, %v", directory, command, previous, err)
+	}
+}
+
+func TestResolveBashInvocationLeavesOtherCommandsAlone(t *testing.T) {
+	session := t.TempDir()
+	for _, command := range []string{"pwd", "cd missing && pwd", `cd "$HOME" && pwd`} {
+		directory, got, previous, err := resolveBashInvocation(session, "", command)
+		if err != nil || directory != session || got != command || previous != "" {
+			t.Errorf("resolveBashInvocation(%q) = %q, %q, %q, %v; want the command untouched in %q",
+				command, directory, got, previous, err, session)
+		}
+	}
+	if _, _, _, err := resolveBashInvocation(session, "missing", "pwd"); err == nil {
+		t.Fatal("a missing cwd parameter was accepted")
+	}
+}
+
+func TestResolvedCdPrefixRunsInThatDirectory(t *testing.T) {
+	session := t.TempDir()
+	sub := filepath.Join(session, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	directory, command, previous, err := resolveBashInvocation(session, "", "cd sub && pwd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, code, killed, _ := runBashCommand(directory, command, previous, 5*time.Second, nil)
+	if code != 0 || killed || strings.TrimSpace(output) != sub {
+		t.Fatalf("pwd after cd = %q, code %d, killed %v; want %q", output, code, killed, sub)
+	}
+	output, code, killed, _ = runBashCommand(directory, `printf '%s\n' "$OLDPWD"`, previous, 5*time.Second, nil)
+	if code != 0 || killed || strings.TrimSpace(output) != session {
+		t.Fatalf("OLDPWD after cd = %q, code %d, killed %v; want %q", output, code, killed, session)
+	}
+}
+
+func TestResolvedCdPrefixKeepsTheLogicalDirectory(t *testing.T) {
+	session := t.TempDir()
+	real := filepath.Join(session, "real", "deep")
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(session, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	directory, command, previous, err := resolveBashInvocation(session, "", "cd link && pwd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, code, _, _ := runBashCommand(directory, command, previous, 5*time.Second, nil)
+	if code != 0 || strings.TrimSpace(output) != link {
+		t.Fatalf("pwd through the link = %q, code %d; want %q", output, code, link)
+	}
+
+	// bash keeps its logical position, so cd .. lands beside the link.
+	directory, command, previous, err = resolveBashInvocation(session, "", "cd link && cd .. && pwd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, code, _, _ = runBashCommand(directory, command, previous, 5*time.Second, nil)
+	if code != 0 || strings.TrimSpace(output) != session {
+		t.Fatalf("pwd after cd .. = %q, code %d; want %q", output, code, session)
 	}
 }

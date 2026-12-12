@@ -1,10 +1,92 @@
-# Freehand-on-PiG
+<h1 align="center">pig-freehand</h1>
 
-A test rig: [microsoft/FreeHand](https://github.com/microsoft/FreeHand)'s four
-decisions rebuilt as a native [PiG](https://github.com/MichaelKinsy/PiG)
-extension, so the two can be compared on the same tasks.
+<p align="center">
+  Unofficial Go port of Microsoft FreeHand as a fused PiG Piglet.
+</p>
 
-## Run it
+<p align="center">
+  <img src="https://img.shields.io/badge/Go-1.26+-00ADD8" alt="Go: 1.26+">
+  <br>
+  <a href="https://github.com/microsoft/FreeHand"><img src="https://img.shields.io/badge/Upstream-microsoft%2FFreeHand-8A2BE2" alt="Upstream: microsoft/FreeHand"></a>
+  <a href="https://pi-in-go.dev"><img src="https://img.shields.io/badge/PiG-pi--in--go.dev-25c99b" alt="PiG: pi-in-go.dev"></a>
+</p>
+
+---
+
+`pig-freehand` rebuilds [Microsoft Research's
+FreeHand](https://github.com/microsoft/FreeHand) as a
+[PiG](https://github.com/MichaelKinsy/PiG) Piglet: one fused Go binary that keeps
+FreeHand's harness and runs it on PiG's runtime. It belongs beside
+[`pig-opencode`](https://github.com/Pi-in-Go/pig-opencode) and
+[`pig-codex`](https://github.com/Pi-in-Go/pig-codex) — ports that take a harness
+whose ideas are worth keeping, rebuild it natively in Go, and ship it as a
+single executable instead of a separate runtime and a stack of adapters.
+
+A Piglet is PiG's unit of packaging: a manifest plus its prompt, tools and
+extensions, fused by `pig piglet build` into a binary that runs on its own.
+
+FreeHand's thesis is the bitter lesson applied to agent harnesses: preset
+workflows help weaker models and hold frontier ones back. It gives the model a
+runtime description of about 200 words, one `bash` tool, a context the model
+edits itself, and a meter for context, cost and time — and decides almost
+nothing else. This port keeps those four decisions, then lets PiG supply what
+FreeHand otherwise builds for itself: the terminal UI, providers and model
+catalogs, session history, retries, prompt caching and signed releases.
+
+Like FreeHand, it has no sandbox: commands run with your permissions and nothing
+asks first. Use a container or VM for code you do not trust.
+
+## The four decisions
+
+| FreeHand | Here |
+| --- | --- |
+| A ~200-word runtime prompt | `.pig/freehand/prompt.md`, byte-identical to upstream, forced onto every request, plus any section another extension authored. |
+| One `bash` tool | PiG's tool set is reduced to `bash` (plus `codemode` over it). The extension's `bash` takes upstream's description, a `cwd` (or a leading `cd DIR &&`), a 120 s default timeout and 40000-char middle truncation. |
+| A context the model manages | A JSONL transcript beside the session file that the model edits with `bash`; `context` sends the model's version, and `turn_end` adopts edits made during the turn. FreeHand's `<context>` block precedes the first user message: environment, user and project instructions, skills, MCP servers, with each file capped at 40,000 characters. |
+| A meter | FreeHand's `[harness] turn N \| context … \| total in …` line in the transcript, and a one-line footer with model, effort, context bar and cost. |
+
+The terminal frontend is FreeHand's too: a full-screen tree of the conversation,
+folded shell runs, an activity line, and the thread printed into the scrollback
+on quit. PiG keeps its editor, slash commands and dialogs underneath. The
+[UI](#the-ui) section describes the result; [How it maps onto
+FreeHand](#how-it-maps-onto-freehand) gives the line-by-line comparison.
+
+## The Piglets
+
+One shared manifest, `freehand-base.yaml`, defines the prompt, the tools, the
+`freehand` extension, `prompt-arrow`, `tokyo-night` and the Tokyo Night themes.
+Three thin manifests extend it:
+
+| Piglet | What it adds |
+| --- | --- |
+| `freehand` | Nothing. The plain FreeHand-on-PiG binary. |
+| `freehand-gc` | Gas City hooks: `gc prime`, nudges, mail, handoff and transcript mirroring. |
+| `freehand-opencode` | Gas City hooks plus OpenCode Console: model catalogs, instructions, skills, MCP servers and watches. |
+
+None of them sets a model; it comes from global settings, project settings or
+`--model`. `freehand-base.yaml` is shared source and is not shipped as a Binary.
+
+## Install
+
+Releases are built for `linux/amd64`, `linux/arm64` and `darwin/arm64` on
+native runners, signed, attested, and published as three prefixed releases.
+Set `OWNER` and `REPO` to the repository that published them. With PiG 0.9.0:
+
+```sh
+OWNER=your-org REPO=pig-freehand
+curl -fsSLO "https://raw.githubusercontent.com/$OWNER/$REPO/v0.1.11/freehand-signing-key.pub"
+pig piglet trust add ./freehand-signing-key.pub
+pig piglet pull "github:$OWNER/$REPO/freehand-gc@0.1.11"
+```
+
+Use `freehand` or `freehand-opencode` in place of `freehand-gc` for the other
+variants. `pull` selects the host's target; pass `--target linux/amd64` or
+`--target darwin/arm64` for another one. It prints the installed Binary's path
+on its `binary:` line, and that file is what you run — `pig --piglet` does not
+launch a pulled Binary. `pig piglet update freehand-gc` moves to a later release
+of that Piglet.
+
+## Run from source
 
 As a Piglet (from this folder):
 
@@ -37,51 +119,13 @@ For a non-interactive run:
 pig -ne --approve -e extensions/freehand -p "Your prompt"
 ```
 
-## Layout
+## How it maps onto FreeHand
 
-The extensions authored in this rig live in the visible `extensions/` tree, so
-ordinary `rg` and `fd` find them. Three extensions are vendored copies kept in
-`vendor/extensions/`; `make sync` overwrites them from their source rigs. The
-hidden `.pig/` directory holds only the rig's configuration: `settings.json`,
-the theme, and the runtime prompt.
-
-## Files
-
-| File | What it does |
+| FreeHand | Here |
 |---|---|
-| `.pig/freehand/prompt.md` | FreeHand's prompt, word for word, with its two runtime placeholders resolved |
-| `extensions/freehand/extension.go` | system prompt override, context/turn events, meter, revert |
-| `extensions/freehand/transcript.go` | the editable JSONL transcript, message construction, repair |
-| `extensions/freehand/bash_tool.go` | FreeHand's `bash`: 120 s default, a `cwd` instead of a `cd` prefix, detached-job hint, middle truncation |
-| `extensions/freehand/footer.go` | FreeHand's one-line footer: model and effort, busy hint, context bar, cost; the context figure matches the meter and carries `≈` after an edit estimate |
-| `extensions/freehand/ui.go` | the full-screen FreeHand UI: shaded messages, Markdown replies, folded shell runs with failure tails, a non-default working directory after each command's status, turn receipts and the live activity line; it leaves PiG's editor and footer in place and takes PageUp/PageDown, Ctrl+O and Ctrl+T |
-| `extensions/freehand/ui_test.go` | tests for command classification, summaries, wrapping, scrolling and transcript loading |
-| `extensions/freehand/ui_bench_test.go` | micro benchmarks for the per-frame thread, Markdown, wrapping and command classification |
-| `extensions/prompt-arrow/bench_test.go` | micro benchmarks for the `@` completion scan and list drawing |
-| `.pig/settings.json` | `defaultTools: ["bash"]`, compaction off, theme `freehand` |
-| `.pig/themes/freehand.json` | the rig theme: Tokyo Night's hues with brighter ink, a readable dim, and a wider gap between text and accent |
-| `.pig/freehand/config.json` | optional: `bash_timeout_s` (default 120), `tool_output_max_chars` (default 40000) |
-| `scripts/test.sh` | runs the Go tests of every extension that has them against the PiG checkout's SDK, falling back to the SDK staged by `pig` |
-| `scripts/bench.sh` | runs the Go micro benchmarks against the same SDK; `make bench` |
-| `scripts/sync-extensions.sh` | re-copies `../pig-extensions/{tokyo-night,opencode-console}` and `../gc-hooks/.pig/extensions/gc-hooks` into `vendor/extensions/`, then validates the Piglets |
-| `vendor/README.md` | which vendored extension comes from which source rig, and why edits there are lost |
-| `scripts/patch-pig.sh` | applies the two PiG patches below to `PIG_SOURCE_ROOT` idempotently |
-| `patches/pig-native-selector-prompts.patch` | makes PiG native editor-slot selectors report `ui_prompt_start`/`ui_prompt_end` |
-| `patches/pig-session-replacement-from-editor.patch` | lets `/new`, `/resume`, `/fork` and `/clone` typed into the delegated prompt return the editor host call that runs them |
-| `vendor/extensions/gc-hooks/` | native port of Gas City's `.pi/extensions/gc-hooks.js` |
-| `vendor/extensions/opencode-console/` | native port of OpenCode Console |
-| `freehand-base.yaml` | shared source: prompt, `bash` plus a `codemode` scope entry over it, no discovery, Tokyo Night themes |
-| `freehand.yaml` | `freehand-base` with no provider hook; the plain FreeHand binary |
-| `freehand-gc.yaml` | `freehand-base` plus `gc-hooks`; the Gas City binary |
-| `freehand-opencode.yaml` | `freehand-base` plus `gc-hooks` and `opencode-console`; the OpenCode binary, also hooked into Gas City |
-| `Makefile` | builds, verifies and checksums signed binaries for all three Piglets; also `make sync`, `make test` and `make clean` |
-
-## How it maps onto Freehand
-
-| Freehand | Here |
-|---|---|
-| descriptive ~200-word prompt | `prompt.md`, byte-identical to upstream, forced onto the request by a `before_agent_start` handler; the handler re-adds the project's `AGENTS.md`/`CLAUDE.md` files as a `<project_context>` section and PiG's `<cwd>` section, because a forced prompt replaces PiG's section-built one and the model would otherwise have to guess where commands start |
-| one `bash` tool, model-set timeouts | `defaultTools: ["bash"]`, `SetActiveTools(["bash", "codemode"])` before each run, and an extension `bash` that shadows PiG's built-in with upstream's description, `timeout_s` default 120, an optional `cwd` (so a command needs no `cd` prefix) and 40000-char middle truncation |
+| descriptive ~200-word prompt | `prompt.md`, byte-identical to upstream, forced onto the request by a `before_agent_start` handler. Because a forced prompt replaces PiG's section-built one, the handler carries over sections another extension authored; PiG's `project_context`, `cwd`, `skills` and `mcp_servers` sections are not carried, because that material belongs in the first user message |
+| context before the first message | `session.context_block`'s shape: `<environment>` (cwd, OS, shell, date, git root), the agent-directory `AGENTS.md`, the project's `AGENTS.md`/`CLAUDE.md`, the visible skills, and the configured MCP servers. It is built once for a new session and prepended to the first user message; each file is capped at 40,000 characters |
+| one `bash` tool, model-set timeouts | `defaultTools: ["bash"]`, `SetActiveTools(["bash", "codemode"])` before each run, and an extension `bash` that shadows PiG's built-in with upstream's description, `timeout_s` default 120, an optional `cwd` (and a leading `cd DIR &&` applied as that directory) and 40000-char middle truncation |
 | model edits its own transcript | the model edits a `freehand-transcript.jsonl` next to the session file; `context` sends that version, and `turn_end` adopts edits made during the turn |
 | compaction off | `compaction.enabled: false`; PiG keeps its last-resort summarize |
 | per-turn meter | a `[harness] turn N \| context … \| total in … (cached …) out … \| $… \| … min elapsed` line written into the transcript at `turn_end`; the context figure is the token count of the request that just ran, or — right after an edit is adopted — a size-scaled estimate of the edited transcript, as in upstream (`agent.py:409`, `1044`) |
@@ -106,7 +150,9 @@ the conversation the way FreeHand does:
 
 Your message is a bold, shaded band across the width, rendered as the same
 Markdown as the model's prose, so a prompt that is a whole document keeps its
-headings, lists and fenced code instead of showing their source. A prompt over
+headings, lists and fenced code instead of showing their source. The
+`<context>` block in front of the first message is model input; the thread
+shows only what you typed. A prompt over
 12 lines is cut to its first six, a count, and its last three. A harness-injected
 message that is one whole `<system-reminder>` block (such as Gas City's deferred
 mail notice) is not yours, so it renders instead as a dim `◇ system reminder`
@@ -144,9 +190,13 @@ first mode gives each command one row: its first line, a `+N lines` count, and
 glyph-first metadata — a timer for how long it ran, a stopped timer for its
 timeout, a door for its exit code and a folder tree for a cwd outside the
 session — and holds back a script's later lines and a here-document's body for
-the next mode. The count and those four stay on that row while it fits; when it
+the next mode; once it unfolds them the count goes, since there is nothing
+left to count. The count and those four stay on that row while it fits; when it
 does not, they move to an indented row underneath and wrap rather than being
-cut off. Every command line is
+cut off. A leading `cd DIR &&` is not drawn as part of the command: the tool
+turns it into the invocation's directory, so the row shows the command that
+runs and the folder tree names `DIR` when it is not the session directory.
+Every command line is
 highlighted too — a shell command as bash, a codemode script as JavaScript —
 and so is a response whose language we can name: a JSON value (what most
 codemode scripts return, console block and all), a unified diff, a file a tool
@@ -250,11 +300,11 @@ and `/tree` and `/fork` still work on PiG's log.
 ## Differences the harness imposes
 
 - PiG keeps the session append-only and owns `/tree`, `/fork` and resume; the
-  transcript is a working copy, not the only record (in Freehand the file is the only copy).
+  transcript is a working copy, not the only record (in FreeHand the file is the only copy).
 - PiG owns the TUI, retries, model catalog, prompt caching and the last-resort
   summarize at the window edge.
 - The meter is written into the transcript rather than the branch, so `pig -p` does
-  not print it. It is model-visible on the next request, as in Freehand.
+  not print it. It is model-visible on the next request, as in FreeHand.
 - The meter and footer context figures are the extension's own, not PiG's session
   projection: `GetContextUsage()` measures PiG's session, which an edit of the transcript
   never touches. Both follow upstream's two sources instead: the last request's real
@@ -267,88 +317,54 @@ and `/tree` and `/fork` still work on PiG's log.
   are restored from the session log on resume; the footer's context percentage
   comes from PiG and reads 0% until the next request.
 - The 120 s `bash` timeout and the 40000-char truncation are the extension's defaults,
-  set in `config.json` as in Freehand's `config.json`.
+  set in `config.json` as in FreeHand's `config.json`.
+- The context block's files come from PiG's loader, which walks from the agent directory
+  and every ancestor of cwd. FreeHand reads the agent home and the git root down to cwd
+  instead, so a context file above the repository root reaches the model here but not
+  upstream. The block itself is sent once, at the start of a new session, as upstream
+  sends it.
 - The extension registers `bash`, so two extensions that both define `bash` conflict
-  (PiG reports one as failed). Freehand-on-PiG therefore wants `-ne`.
+  (PiG reports one as failed). pig-freehand therefore wants `-ne`.
 
-## Checked
+## Layout
 
-`scripts/test.sh` (no model, no network) covers:
+The extensions authored in this rig live in the visible `extensions/` tree, so
+ordinary `rg` and `fd` find them. Three extensions are vendored copies kept in
+`vendor/extensions/`; `make sync` overwrites them from their source rigs. The
+hidden `.pig/` directory holds only the rig's configuration: `settings.json`,
+the theme, and the runtime prompt.
 
-- an edit is adopted from the file, including a delete, a rewrite, an added line and a reorder; all ids stay unique
-- a tool call without its result gets one, and an orphan result is dropped
-- restoring the last accepted transcript keeps the prompt that triggered the failed request
-- resuming sums the session log's assistant usage, so the footer starts at the previous cost
-- an added image line is read from disk and becomes an image content block
-- `bash` reports its exit code and time, kills at `timeout_s`, truncates the middle, runs in the session directory, and takes a `cwd` (absolute, relative to the session, or `~`) for another one
-- the prompt resolves `{transcript_path}` and `{image_part}`; the interactive note appears only in `tui`/`rpc`
-- the forced prompt carries PiG's `<cwd>` section once (from the built sections, or from the options' `cwd`), so the model knows the directory commands start in
-- the meter uses Freehand's fields and format, reporting the last request's prompt tokens
-  and the size-scaled estimate with its percentage drop right after an adopted edit
-- the footer drops the bar, cost and hint in Freehand's order as the terminal narrows,
-  uses the meter's context figure, marks an edit estimate with `≈`, shrinks when an edit
-  is adopted at the next request, and starts a resumed session at the previous context
-- the thread renders FreeHand's Markdown subset, strips terminal escapes, keeps the start
-  and end of a prompt over 12 lines, renders a whole `<system-reminder>` message as a dim
-  note rather than a prompt, and shows a failed command with its status and output
-- a harness transcript-edit note renders as a `◆` context-edit line, not the raw harness text
-- the activity line breathes its dot and sweeps a light band along thinking, writing and
-  running, with the turn's clock and
-  `esc to interrupt`; the command under way sits below it with its own clock, and its row
-  is reserved while empty so the label does not jump
-- a full overlay input queue remounts the UI on a fresh queue rather than leaving the session
-  on PiG's transcript
-- quitting prints FreeHand's whole thread into the scrollback in place of PiG's
-  transcript, including turns that had scrolled out of the overlay; the dump
-  clears the host transcript unless `fullscreenExitOutput` is already
-  `resume-hint`
-- a key that cannot start an `@` token skips the completion refresh, while one that can — `@`,
-  a control key, a paste, or any key while the text already holds `@` — still refreshes; a
-  skipped key still clears the empty-prompt placeholder
-- a frame that only moved the viewport reuses the cached transcript rows; a changed
-  transcript still redraws them
+## Files
 
-### Benchmarks
-
-`make bench` (or `scripts/bench.sh`) runs the micro benchmarks with no model
-and no network. They split the work the prompt and the thread do on the way to
-a frame, so a regression shows up in the part that caused it rather than in the
-whole session:
-
-- `BenchmarkCommandKind`, `BenchmarkSummaryTextWithTools` — the folded run
-  summary classifies every command on every frame. Compiling the separator
-  regexp inside `commandKind` cost about 3.7 µs and 36 allocations per command
-  on this machine; hoisting it to a package variable leaves 2.5 µs and 2, and
-  a 20-command summary drops from 45 µs to 18 µs.
-- `BenchmarkOverlayRender` — one overlay frame rebuilt for a content change, a
-  live activity tick and a dock change, over a 100-turn thread: about 3.5 ms
-  when the conversation changed, and well under 0.2 ms when only the activity
-  line moved or the prompt wrapped to another row. Before the transcript cache,
-  the last two paid the full 3.5 ms.
-- `BenchmarkConversationLines`, `BenchmarkRenderBody` — a 20-turn thread with
-  commands, scripts, Markdown and a table, measured as the thread rows and as
-  the final frame.
-- `BenchmarkMarkdownBlock`, `BenchmarkWrapStyled` — the per-message prose path.
-- `BenchmarkEditorRows`, `BenchmarkCompletionRows` — the dock measurement run
-  after a key, which decides whether the overlay has to redraw at all.
-- `BenchmarkFindCompletion`, `BenchmarkListPaths` — the `@` completion scan,
-  which runs on every key while the menu is open. On a 500-entry directory it
-  reads the whole directory and allocates about 86 KB per key, so a keypress
-  inside an `@` token is the most expensive local work in the prompt.
-
-The prompt path has one host round trip less too: while the known editor text
-has no `@`, a single printable key cannot open the completion token, so
-`prompt-arrow` skips `GetText` and the path scan for it.
-
-`scripts/bench.sh -bench CommandKind` narrows the run; `BENCH=RenderBody make
-bench` does the same through the Makefile.
-
-A live non-interactive run against Claude Haiku through OpenRouter exercised a
-tool call: the transcript held the user prompt, the assistant `bash` call, its
-`[exit 0, 0.0s]` result, the `[harness] turn 1 | …` meter, the closing reply and
-the second meter line. Resuming that session read the transcript back, appended
-the new prompt, continued with unique ids (`m7`–`m10`), and started the footer at
-the previous `$0.0002` instead of zero.
+| File | What it does |
+|---|---|
+| `.pig/freehand/prompt.md` | FreeHand's prompt, word for word, with its two runtime placeholders resolved |
+| `extensions/freehand/extension.go` | system prompt override, context/turn events, meter, revert |
+| `extensions/freehand/context.go` | FreeHand's `<context>` block: environment, user and project instructions, skills, MCP servers; built once for the first user message, 40,000 characters per file |
+| `extensions/freehand/transcript.go` | the editable JSONL transcript, message construction, repair |
+| `extensions/freehand/bash_tool.go` | FreeHand's `bash`: 120 s default, a `cwd` or leading `cd DIR &&` as the directory, detached-job hint, middle truncation |
+| `extensions/freehand/footer.go` | FreeHand's one-line footer: model and effort, busy hint, context bar, cost; the context figure matches the meter and carries `≈` after an edit estimate |
+| `extensions/freehand/ui.go` | the full-screen FreeHand UI: shaded messages, Markdown replies, folded shell runs with failure tails, a non-default working directory after each command's status, turn receipts and the live activity line; it leaves PiG's editor and footer in place and takes PageUp/PageDown, Ctrl+O and Ctrl+T |
+| `extensions/freehand/ui_test.go` | tests for command classification, summaries, wrapping, scrolling and transcript loading |
+| `extensions/freehand/ui_bench_test.go` | micro benchmarks for the per-frame thread, Markdown, wrapping and command classification |
+| `extensions/prompt-arrow/bench_test.go` | micro benchmarks for the `@` completion scan and list drawing |
+| `.pig/settings.json` | `defaultTools: ["bash"]`, compaction off, theme `freehand` |
+| `.pig/themes/freehand.json` | the rig theme: Tokyo Night's hues with brighter ink, a readable dim, and a wider gap between text and accent |
+| `.pig/freehand/config.json` | optional: `bash_timeout_s` (default 120), `tool_output_max_chars` (default 40000) |
+| `scripts/test.sh` | runs the Go tests of every extension that has them against the PiG checkout's SDK, falling back to the SDK staged by `pig` |
+| `scripts/bench.sh` | runs the Go micro benchmarks against the same SDK; `make bench` |
+| `scripts/sync-extensions.sh` | re-copies `../pig-extensions/{tokyo-night,opencode-console}` and `../gc-hooks/.pig/extensions/gc-hooks` into `vendor/extensions/`, then validates the Piglets |
+| `vendor/README.md` | which vendored extension comes from which source rig, and why edits there are lost |
+| `scripts/patch-pig.sh` | applies the two PiG patches below to `PIG_SOURCE_ROOT` idempotently |
+| `patches/pig-native-selector-prompts.patch` | makes PiG native editor-slot selectors report `ui_prompt_start`/`ui_prompt_end` |
+| `patches/pig-session-replacement-from-editor.patch` | lets `/new`, `/resume`, `/fork` and `/clone` typed into the delegated prompt return the editor host call that runs them |
+| `vendor/extensions/gc-hooks/` | native port of Gas City's `.pi/extensions/gc-hooks.js` |
+| `vendor/extensions/opencode-console/` | native port of OpenCode Console |
+| `freehand-base.yaml` | shared source: prompt, `bash` plus a `codemode` scope entry over it, no discovery, Tokyo Night themes |
+| `freehand.yaml` | `freehand-base` with no provider hook; the plain FreeHand binary |
+| `freehand-gc.yaml` | `freehand-base` plus `gc-hooks`; the Gas City binary |
+| `freehand-opencode.yaml` | `freehand-base` plus `gc-hooks` and `opencode-console`; the OpenCode binary, also hooked into Gas City |
+| `Makefile` | builds, verifies and checksums signed binaries for all three Piglets; also `make sync`, `make test` and `make clean` |
 
 ## Build a binary
 
@@ -453,7 +469,8 @@ The signing key's public half is `freehand-signing-key.pub`; the private half is
 the `PIGLET_SIGNING_KEY` repository secret (and `~/.pig/freehand.key` locally).
 
 ```sh
-gh secret set PIGLET_SIGNING_KEY -R docbobo/pi-freehand < ~/.pig/freehand.key
+OWNER=your-org REPO=pig-freehand
+gh secret set PIGLET_SIGNING_KEY -R "$OWNER/$REPO" < ~/.pig/freehand.key
 git tag v0.1.11
 git push origin v0.1.11
 ```
@@ -462,16 +479,17 @@ A local dry run plans one release without uploading anything:
 
 ```sh
 PIG_SOURCE_ROOT=/home/admin/src/PiG pig piglet publish ./freehand-gc.yaml \
-  --to github --repo docbobo/pi-freehand --tag-prefix freehand-gc/ \
+  --to github --repo "$OWNER/$REPO" --tag-prefix freehand-gc/ \
   --sign-key ~/.pig/freehand.key
 ```
 
 Install one of them on another machine with PiG 0.9.0:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/docbobo/pi-freehand/v0.1.11/freehand-signing-key.pub
+OWNER=your-org REPO=pig-freehand
+curl -fsSLO "https://raw.githubusercontent.com/$OWNER/$REPO/v0.1.11/freehand-signing-key.pub"
 pig piglet trust add ./freehand-signing-key.pub
-pig piglet pull github:docbobo/pi-freehand/freehand-gc@0.1.8
+pig piglet pull "github:$OWNER/$REPO/freehand-gc@0.1.11"
 ```
 
 Use `freehand` or `freehand-opencode` in place of `freehand-gc` for the other
@@ -480,6 +498,85 @@ variants. `pull` selects the host's target; pass `--target linux/amd64` or
 on its `binary:` line, and that file is what you run — `pig --piglet` does not
 launch a pulled Binary. `pig piglet update freehand-gc` moves to a later release
 of that Piglet.
+
+## Checked
+
+`scripts/test.sh` (no model, no network) covers:
+
+- an edit is adopted from the file, including a delete, a rewrite, an added line and a reorder; all ids stay unique
+- a tool call without its result gets one, and an orphan result is dropped
+- restoring the last accepted transcript keeps the prompt that triggered the failed request
+- resuming sums the session log's assistant usage, so the footer starts at the previous cost
+- an added image line is read from disk and becomes an image content block
+- `bash` reports its exit code and time, kills at `timeout_s`, truncates the middle, runs in the session directory, takes a `cwd` (absolute, relative to the session, or `~`) for another one, and applies a leading `cd DIR &&` or `cd DIR;` as that directory
+- the prompt resolves `{transcript_path}` and `{image_part}`; the interactive note appears only in `tui`/`rpc`
+- the context block carries the environment, user and project instructions, visible skills and MCP servers; a file over 40,000 characters is truncated with the full path in the marker; the block goes before the first user message and is stripped from the thread display
+- the meter uses FreeHand's fields and format, reporting the last request's prompt tokens
+  and the size-scaled estimate with its percentage drop right after an adopted edit
+- the footer drops the bar, cost and hint in FreeHand's order as the terminal narrows,
+  uses the meter's context figure, marks an edit estimate with `≈`, shrinks when an edit
+  is adopted at the next request, and starts a resumed session at the previous context
+- the thread renders FreeHand's Markdown subset, strips terminal escapes, keeps the start
+  and end of a prompt over 12 lines, renders a whole `<system-reminder>` message as a dim
+  note rather than a prompt, and shows a failed command with its status and output
+- a harness transcript-edit note renders as a `◆` context-edit line, not the raw harness text
+- the activity line breathes its dot and sweeps a light band along thinking, writing and
+  running, with the turn's clock and
+  `esc to interrupt`; the command under way sits below it with its own clock, and its row
+  is reserved while empty so the label does not jump
+- a full overlay input queue remounts the UI on a fresh queue rather than leaving the session
+  on PiG's transcript
+- quitting prints FreeHand's whole thread into the scrollback in place of PiG's
+  transcript, including turns that had scrolled out of the overlay; the dump
+  clears the host transcript unless `fullscreenExitOutput` is already
+  `resume-hint`
+- a key that cannot start an `@` token skips the completion refresh, while one that can — `@`,
+  a control key, a paste, or any key while the text already holds `@` — still refreshes; a
+  skipped key still clears the empty-prompt placeholder
+- a frame that only moved the viewport reuses the cached transcript rows; a changed
+  transcript still redraws them
+
+### Benchmarks
+
+`make bench` (or `scripts/bench.sh`) runs the micro benchmarks with no model
+and no network. They split the work the prompt and the thread do on the way to
+a frame, so a regression shows up in the part that caused it rather than in the
+whole session:
+
+- `BenchmarkCommandKind`, `BenchmarkSummaryTextWithTools` — the folded run
+  summary classifies every command on every frame. Compiling the separator
+  regexp inside `commandKind` cost about 3.7 µs and 36 allocations per command
+  on this machine; hoisting it to a package variable leaves 2.5 µs and 2, and
+  a 20-command summary drops from 45 µs to 18 µs.
+- `BenchmarkOverlayRender` — one overlay frame rebuilt for a content change, a
+  live activity tick and a dock change, over a 100-turn thread: about 3.5 ms
+  when the conversation changed, and well under 0.2 ms when only the activity
+  line moved or the prompt wrapped to another row. Before the transcript cache,
+  the last two paid the full 3.5 ms.
+- `BenchmarkConversationLines`, `BenchmarkRenderBody` — a 20-turn thread with
+  commands, scripts, Markdown and a table, measured as the thread rows and as
+  the final frame.
+- `BenchmarkMarkdownBlock`, `BenchmarkWrapStyled` — the per-message prose path.
+- `BenchmarkEditorRows`, `BenchmarkCompletionRows` — the dock measurement run
+  after a key, which decides whether the overlay has to redraw at all.
+- `BenchmarkFindCompletion`, `BenchmarkListPaths` — the `@` completion scan,
+  which runs on every key while the menu is open. On a 500-entry directory it
+  reads the whole directory and allocates about 86 KB per key, so a keypress
+  inside an `@` token is the most expensive local work in the prompt.
+
+The prompt path has one host round trip less too: while the known editor text
+has no `@`, a single printable key cannot open the completion token, so
+`prompt-arrow` skips `GetText` and the path scan for it.
+
+`scripts/bench.sh -bench CommandKind` narrows the run; `BENCH=RenderBody make
+bench` does the same through the Makefile.
+
+A live non-interactive run against Claude Haiku through OpenRouter exercised a
+tool call: the transcript held the user prompt, the assistant `bash` call, its
+`[exit 0, 0.0s]` result, the `[harness] turn 1 | …` meter, the closing reply and
+the second meter line. Resuming that session read the transcript back, appended
+the new prompt, continued with unique ids (`m7`–`m10`), and started the footer at
+the previous `$0.0002` instead of zero.
 
 ## gc-hooks
 
@@ -498,7 +595,7 @@ Gas City's Pi extension
 | `message_end`, `agent_end`, `session_shutdown` | same names | mirror the transcript |
 
 The gc output reaches the model as the `gas_city` prompt section, set through
-`systemPromptOptions.sections`. Freehand forces its own full prompt, which
+`systemPromptOptions.sections`. FreeHand forces its own full prompt, which
 discards sections, so `freehand` carries every non-base extension section into
 the forced prompt, and `gc-hooks` also re-asserts its text on the final system
 message in `context_with_system`. That way the priming survives whichever
@@ -515,7 +612,7 @@ Run it with the `freehand-gc` Piglet, or alongside anything else with `-e`:
 
 ```sh
 pig -ne --approve -e vendor/extensions/gc-hooks   # hooks only
-pig --piglet ./freehand-gc.yaml --approve       # Freehand rig + hooks
+pig --piglet ./freehand-gc.yaml --approve       # FreeHand rig + hooks
 pig -ne --approve -e vendor/extensions/gc-hooks -p "..."
 ```
 
@@ -542,7 +639,7 @@ when no global or project setting overrides it. A source run from this folder
 still uses `.pig/settings.json`'s `freehand` theme, which outranks the Piglet
 default.
 
-## The Piglet, and ignoring global settings
+## The Piglet and global settings
 
 `freehand-base.yaml` declares the shared rig (prompt, the `freehand` extension
 plus `codemode`, `prompt-arrow` and `tokyo-night` copied in by
@@ -576,3 +673,13 @@ isolated run keeps the logins:
 ```sh
 pig --agent-dir ./.agent --piglet ./freehand-gc.yaml --approve
 ```
+
+## Upstream and license
+
+Unofficial port of [microsoft/FreeHand](https://github.com/microsoft/FreeHand)
+(Microsoft Research, MIT); not affiliated with or endorsed by Microsoft.
+FreeHand's prompt and runtime behaviour are adapted from upstream, and the
+runtime prompt is kept byte-identical to upstream apart from its two
+placeholders. The Go extensions, Piglet manifests, UI and theme are this rig's.
+PiG is [MichaelKinsy/PiG](https://github.com/MichaelKinsy/PiG); the host's
+license covers the Piglet runtime around this port.

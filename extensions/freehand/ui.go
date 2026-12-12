@@ -835,13 +835,17 @@ func (u *uiState) activityLines(width int) []string {
 	// moving up and down a row every time.
 	command := ""
 	if st, ok := u.tools[u.activeTool]; ok && !st.Done && isCommandTool(st.Name) && st.Command != "" {
+		shown, cwd := st.Command, st.Cwd
+		if st.Name == "bash" {
+			shown, cwd = shownCommand(u.cwd, cwd, shown)
+		}
 		clock := " · " + uiTimerGlyph + " " + formatTook(time.Since(st.Started))
-		if where := shownCwd(u.cwd, st.Cwd); where != "" {
+		if where := shownCwd(u.cwd, cwd); where != "" {
 			clock += " · " + uiCwdGlyph + "  " + where
 		}
-		glyph := promptGlyph(st.Name, st.Command)
+		glyph := promptGlyph(st.Name, shown)
 		room := max(12, width-sdktui.VisibleWidth(uiPipe)-sdktui.VisibleWidth(glyph)-sdktui.VisibleWidth(clock))
-		first := strings.SplitN(st.Command, "\n", 2)[0]
+		first := strings.SplitN(shown, "\n", 2)[0]
 		command = u.mark(uiPipe) + u.theme.Fg("accent", glyph) +
 			truncateLine(cleanText(first), room) + u.theme.Fg("dim", clock)
 	}
@@ -889,6 +893,7 @@ func (u *uiState) currentTurn() *uiTurn {
 }
 
 func (u *uiState) addUser(text string) {
+	text = visibleUserText(text)
 	if strings.TrimSpace(text) == "" {
 		return
 	}
@@ -2581,6 +2586,13 @@ func (u *uiState) commandDetail(call uiBlock, failed bool, mode uiDetail, width 
 		}
 	}
 	command = cleanText(command)
+	cwd := st.Cwd
+	if call.Name == "bash" {
+		// The tool applies a leading cd as the invocation's directory. Draw
+		// the command it actually runs and name that directory in the
+		// metadata, where a cwd argument is already shown.
+		command, cwd = shownCommand(u.cwd, cwd, command)
+	}
 	lines := strings.Split(strings.TrimRight(command, "\n"), "\n")
 	// The command itself is code too: a shell command reads as bash, a script
 	// as JavaScript. The host colors it in the same palette as a code block.
@@ -2625,7 +2637,12 @@ func (u *uiState) commandDetail(call uiBlock, failed bool, mode uiDetail, width 
 	// command line. They stay on it while the whole row fits, and otherwise
 	// hang underneath on a row of their own, where wrapping keeps them visible.
 	meta := make([]string, 0, 5)
-	if len(lines) > 1 {
+	// The count is an affordance for lines the mode folds away. A failed
+	// command shows its whole text, and the commands and output modes draw
+	// it; repeating the count there would offer lines already on screen.
+	folded := !failed && (mode == detailFolded || mode == detailFirst)
+	showCount := folded && len(lines) > 1
+	if showCount {
 		meta = append(meta, u.theme.Fg("dim", fmt.Sprintf("+%d line%s", len(lines)-1, plural(len(lines)-1))))
 	}
 	if took != "" {
@@ -2639,12 +2656,12 @@ func (u *uiState) commandDetail(call uiBlock, failed bool, mode uiDetail, width 
 	} else if ending != "" {
 		meta = append(meta, u.theme.Fg(statusRole, uiExitGlyph+"  "+ending))
 	}
-	if where := shownCwd(u.cwd, st.Cwd); where != "" {
+	if where := shownCwd(u.cwd, cwd); where != "" {
 		meta = append(meta, u.theme.Fg("dim", uiCwdGlyph+"  "+where))
 	}
 	metaText := strings.Join(meta, u.theme.Fg("dim", " · "))
 	tailSep := " · "
-	if len(lines) > 1 {
+	if showCount {
 		// The count keeps the single leading space it has always had.
 		tailSep = " "
 	}
@@ -2696,6 +2713,28 @@ func (u *uiState) commandDetail(call uiBlock, failed bool, mode uiDetail, width 
 		out = append(out, u.outputLines(all, lang, lead, width)...)
 	}
 	return out
+}
+
+// shownCommand is the bash command and working directory the thread draws. The
+// tool treats a leading "cd DIR &&" or "cd DIR;" as the invocation's directory,
+// so the thread shows the rest of the command and lets shownCwd name the
+// directory beside it instead of echoing a cd that bash will not run. Like
+// shownCwd it is called once per command on every frame, so it compares paths
+// and does not stat them.
+func shownCommand(session, requested, command string) (string, string) {
+	target, rest, ok := splitCdPrefix(command)
+	if !ok {
+		return command, requested
+	}
+	base, err := cwdPath(session, requested)
+	if err != nil {
+		return command, requested
+	}
+	directory, err := cwdPath(base, target)
+	if err != nil {
+		return command, requested
+	}
+	return rest, directory
 }
 
 // shownCwd names a tool call's cwd for the thread: the session directory is

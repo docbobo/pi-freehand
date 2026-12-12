@@ -820,8 +820,11 @@ func TestCommandsModeOmitsTheOutput(t *testing.T) {
 
 	u.detail = detailCommands
 	commands := stripANSI(strings.Join(u.conversationLines(100), "\n"))
-	if !strings.Contains(commands, "󰆍  echo hi +1 line · 󰔛 0.0s") || !strings.Contains(commands, "echo there") {
+	if !strings.Contains(commands, "󰆍  echo hi · 󰔛 0.0s") || !strings.Contains(commands, "echo there") {
 		t.Fatalf("commands mode hides the command or its later lines:\n%s", commands)
+	}
+	if strings.Contains(commands, "+1 line") {
+		t.Fatalf("commands mode counts lines it already shows:\n%s", commands)
 	}
 	if strings.Contains(commands, "hi there") {
 		t.Fatalf("commands mode shows the output:\n%s", commands)
@@ -863,10 +866,13 @@ func TestCommandLinesCarryTheirLanguage(t *testing.T) {
 	call := uiBlock{Kind: "toolCall", ID: "t", Name: "bash", Args: map[string]any{"command": "for f in a b; do\n  echo $f\ndone"}}
 	u.tools["t"] = uiToolState{Name: "bash", Command: "for f in a b; do\n  echo $f\ndone", Done: true, Result: "[exit 0, 0.0s]"}
 	lines := stripANSI(strings.Join(u.commandDetail(call, false, detailOutput, 100), "\n"))
-	for _, want := range []string{"󰆍  for f in a b; do +2 lines", "echo $f", "done"} {
+	for _, want := range []string{"󰆍  for f in a b; do", "echo $f", "done"} {
 		if !strings.Contains(lines, want) {
 			t.Errorf("command detail missing %q:\n%s", want, lines)
 		}
+	}
+	if strings.Contains(lines, "+2 lines") {
+		t.Errorf("command detail counts lines it already shows:\n%s", lines)
 	}
 	if got := commandLanguage("codemode"); got != "javascript" {
 		t.Errorf("codemode command language = %q", got)
@@ -1144,6 +1150,28 @@ func TestActivityKeepsTheCommandRow(t *testing.T) {
 	}
 }
 
+func TestActivityShowsTheCommandWithoutAConsumedCd(t *testing.T) {
+	u := newUIState()
+	u.cwd = "/repo"
+	u.running = true
+	u.phase = "tool"
+	u.runStart = time.Now()
+	u.activeTool = "t"
+	u.tools["t"] = uiToolState{Name: "bash", Command: "cd /repo && go test ./...", Started: time.Now()}
+	line := stripANSI(u.activityLines(100)[len(u.activityLines(100))-1])
+	if strings.Contains(line, "cd /repo") {
+		t.Fatalf("activity echoes a cd the tool consumes: %q", line)
+	}
+	if !strings.Contains(line, promptGlyph("bash", "go test ./...")+"go test ./...") || strings.Contains(line, uiCwdGlyph+"  ") {
+		t.Fatalf("activity does not draw the command and its implicit cwd: %q", line)
+	}
+	u.tools["t"] = uiToolState{Name: "bash", Command: "cd extensions/freehand && go test ./...", Started: time.Now()}
+	line = stripANSI(u.activityLines(100)[len(u.activityLines(100))-1])
+	if !strings.Contains(line, promptGlyph("bash", "go test ./...")+"go test ./...") || !strings.Contains(line, uiCwdGlyph+"  extensions/freehand") {
+		t.Fatalf("activity hides the directory a leading cd enters: %q", line)
+	}
+}
+
 func TestActivityShowsACwdThatIsNotTheSessionDirectory(t *testing.T) {
 	u := newUIState()
 	u.cwd = "/repo"
@@ -1313,6 +1341,61 @@ func TestCommandDetailLeavesTheDefaultCwdImplicit(t *testing.T) {
 	lines := stripANSI(strings.Join(u.commandDetail(call, false, detailFirst, 100), "\n"))
 	if strings.Contains(lines, uiCwdGlyph+"  ") {
 		t.Fatalf("default cwd is drawn as an explicit one:\n%s", lines)
+	}
+}
+
+func TestShownCommandTurnsALeadingCdIntoTheCwd(t *testing.T) {
+	session := "/home/me/rig"
+	cases := []struct{ requested, command, wantCommand, wantCwd string }{
+		{"", "cd /home/me/rig && git status", "git status", "/home/me/rig"},
+		{"", "cd sub && go test ./...", "go test ./...", "/home/me/rig/sub"},
+		{"", "cd ../other; ls", "ls", "/home/me/other"},
+		{"extensions/freehand", "cd nested && pwd", "pwd", "/home/me/rig/extensions/freehand/nested"},
+		{"", "cd /tmp && ls", "ls", "/tmp"},
+		{"", "echo cd /tmp && ls", "echo cd /tmp && ls", ""},
+		{"", `cd "$HOME" && ls`, `cd "$HOME" && ls`, ""},
+	}
+	for _, tc := range cases {
+		command, cwd := shownCommand(session, tc.requested, tc.command)
+		if command != tc.wantCommand || cwd != tc.wantCwd {
+			t.Errorf("shownCommand(%q, %q) = %q, %q; want %q, %q",
+				tc.command, tc.requested, command, cwd, tc.wantCommand, tc.wantCwd)
+		}
+	}
+}
+
+func TestCommandDetailHidesACdIntoTheSessionDirectory(t *testing.T) {
+	u := newUIState()
+	u.cwd = "/repo"
+	call := uiBlock{Kind: "toolCall", ID: "t", Name: "bash", Args: map[string]any{
+		"command": "cd /repo && git status --short"}}
+	u.tools["t"] = uiToolState{Name: "bash", Command: "cd /repo && git status --short", Done: true,
+		Result: "[exit 0, 0.0s]"}
+	lines := stripANSI(strings.Join(u.commandDetail(call, false, detailFolded, 100), "\n"))
+	if strings.Contains(lines, "cd /repo") {
+		t.Fatalf("command detail echoes a cd the tool consumes:\n%s", lines)
+	}
+	if !strings.Contains(lines, promptGlyph("bash", "git status --short")+"git status --short") {
+		t.Fatalf("command detail drops the command under the cd:\n%s", lines)
+	}
+	if strings.Contains(lines, uiCwdGlyph+"  ") {
+		t.Fatalf("the session directory is drawn as an explicit cwd:\n%s", lines)
+	}
+}
+
+func TestCommandDetailNamesTheDirectoryALeadingCdEnters(t *testing.T) {
+	u := newUIState()
+	u.cwd = "/repo"
+	call := uiBlock{Kind: "toolCall", ID: "t", Name: "bash", Args: map[string]any{
+		"command": "cd extensions/freehand && go test ./..."}}
+	u.tools["t"] = uiToolState{Name: "bash", Command: "cd extensions/freehand && go test ./...", Done: true,
+		Result: "ok\n[exit 0, 0.0s]"}
+	lines := stripANSI(strings.Join(u.commandDetail(call, false, detailFolded, 100), "\n"))
+	if strings.Contains(lines, "cd extensions/freehand") {
+		t.Fatalf("command detail echoes a cd the tool consumes:\n%s", lines)
+	}
+	if !strings.Contains(lines, promptGlyph("bash", "go test ./...")+"go test ./...") || !strings.Contains(lines, uiCwdGlyph+"  extensions/freehand") {
+		t.Fatalf("command detail does not move the cd's directory into the metadata:\n%s", lines)
 	}
 }
 
