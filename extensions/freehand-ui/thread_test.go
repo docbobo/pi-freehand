@@ -1,0 +1,86 @@
+package freehandui
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func newTestThread() *thread { return &thread{tools: map[string]commandRun{}} }
+
+// A prompt painted on Enter holds its turn until the host reports the message
+// it actually sent; the report replaces the text instead of adding a turn.
+func TestSubmittedPromptIsReplacedByTheHostMessage(t *testing.T) {
+	u := newTestThread()
+	u.submittedPrompt("Hi")
+	if len(u.turns) != 1 {
+		t.Fatalf("turns = %d, want 1", len(u.turns))
+	}
+	if got := u.turns[0].Prompt; got != "Hi" {
+		t.Fatalf("prompt = %q, want %q", got, "Hi")
+	}
+	if !u.turns[0].Provisional {
+		t.Fatal("the submitted prompt is not provisional")
+	}
+
+	u.addUser("<context>skills and instructions</context>\n\nHi, with the file expanded")
+	if len(u.turns) != 1 {
+		t.Fatalf("turns = %d after the host message, want 1", len(u.turns))
+	}
+	if got := u.turns[0].Prompt; got != "Hi, with the file expanded" {
+		t.Fatalf("prompt = %q, want the text the host sent", got)
+	}
+	if u.turns[0].Provisional {
+		t.Fatal("the turn is still provisional after the host message")
+	}
+}
+
+// A long before_agent_start is exactly the case the provisional prompt covers:
+// the run starts after the host message, so the turn is already settled.
+func TestSubmittedPromptSurvivesTheRunStart(t *testing.T) {
+	u := newTestThread()
+	u.submittedPrompt("Hi")
+	u.startRun()
+	u.addUser("Hi")
+	if len(u.turns) != 1 {
+		t.Fatalf("turns = %d, want 1", len(u.turns))
+	}
+	if u.turns[0].Provisional {
+		t.Fatal("the running turn is still provisional")
+	}
+	u.endRun(time.Second)
+	if !u.turns[0].Done || u.turns[0].Took != time.Second {
+		t.Fatalf("turn = %+v, want a done turn", u.turns[0])
+	}
+}
+
+func TestSubmittedPromptAfterADoneTurnStartsAnother(t *testing.T) {
+	u := newTestThread()
+	u.addUser("first")
+	u.startRun()
+	u.endRun(time.Second)
+	u.submittedPrompt("second")
+	if len(u.turns) != 2 {
+		t.Fatalf("turns = %d, want 2", len(u.turns))
+	}
+	if !u.turns[1].Provisional || u.turns[1].Prompt != "second" {
+		t.Fatalf("second turn = %+v, want a provisional second prompt", u.turns[1])
+	}
+}
+
+// The expanded skill message and the command as typed name the same turn, so
+// its prompt is replaced rather than duplicated.
+func TestSubmittedSkillPromptIsReplacedByItsExpansion(t *testing.T) {
+	u := newTestThread()
+	u.submittedPrompt("/skill:tdd write the test first")
+	expanded := `<skill name="tdd" location="/skills/tdd/SKILL.md">long guidance</skill> write the test first`
+	u.addUser(expanded)
+	if len(u.turns) != 1 {
+		t.Fatalf("turns = %d, want 1", len(u.turns))
+	}
+	if got := u.turns[0].Prompt; !strings.HasSuffix(got, "tdd write the test first") {
+		t.Fatalf("prompt = %q, want the skill line", got)
+	} else if strings.Contains(got, "long guidance") {
+		t.Fatalf("prompt = %q, want the skill's name, not its guidance", got)
+	}
+}

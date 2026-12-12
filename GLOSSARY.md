@@ -20,6 +20,10 @@ _Avoid_: transcript (when the drawn form is meant), conversation view
 The full-screen region the thread occupies above the host's editor and footer.
 _Avoid_: screen, viewport, window
 
+**Dock**:
+The rows the host's editor and footer occupy below the **Overlay**: the editor's borders and visible content, an open completion list, and the footer.
+_Avoid_: editor area, input area
+
 **Command run**:
 One shell command or codemode script as the thread shows it: its glyph, working directory, timing, ending and output.
 _Avoid_: tool call (a command run is the drawn subset), execution

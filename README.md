@@ -354,12 +354,13 @@ configuration: `settings.json`, the theme, and the runtime prompt.
 | `extensions/freehand-ui/thread.go` | the thread: turns, streamed messages, command runs, the detail ladder, activity line and every row renderer |
 | `extensions/freehand-ui/input.go` | the prompt input: edit buffer, cursor, history and the quit arming; keys become submit/abort/quit actions |
 | `extensions/freehand-ui/frame_cache.go` | the frame and transcript-row caches, keyed by content, geometry and live-activity generations |
+| `extensions/freehand-ui/dock.go` | the host editor's rows below the overlay: the host report, the editor-text estimate and paste reservation, and their precedence |
 | `extensions/freehand-ui/skill.go` | the one-band form of a skill activation, shared by the typed command and the expanded message |
 | `extensions/freehand-ui/ui.go` | the overlay's host adapter: mount, dock geometry, scrolling and frame composition; the full-screen FreeHand UI: shaded messages, folded shell runs with failure tails, a non-default working directory after each command's status, turn receipts and the live activity line; it leaves PiG's editor and footer in place and takes PageUp/PageDown, Ctrl+O and Ctrl+T |
 | `extensions/freehand-ui/markdown.go` | the thread's Markdown renderer: headings, fenced code with host highlighting, lists, quotes, rules, tables and inline styling, with wrapping and terminal-control cleaning |
 | `extensions/freehand-ui/command_run.go` | one shell command or codemode script: its kind and glyph, leading-`cd` display, result parsing, timing/exit/cwd metadata, failure and the folded run summary |
 | `extensions/freehand-ui/prompt_arrow.go` | the `› ` prompt gutter with aligned continuation lines, the empty-prompt placeholder, and `@` file completion |
-| `extensions/freehand-ui/ui_test.go` | tests for command classification, summaries, wrapping, scrolling and transcript loading |
+| `extensions/freehand-ui/{thread,input,dock,overlay,frame_cache}_test.go` | tests grouped by the module they exercise: the thread's rendering and command runs, the prompt input, the dock, the overlay's render/scroll/exit paths, and the frame cache |
 | `extensions/freehand-ui/ui_bench_test.go` | micro benchmarks for the per-frame thread, Markdown, wrapping and command classification |
 | `extensions/freehand-ui/prompt_arrow_bench_test.go` | micro benchmarks for the `@` completion scan and list drawing |
 | `.pig/settings.json` | `defaultTools: ["bash"]`, compaction off, theme `freehand` |
