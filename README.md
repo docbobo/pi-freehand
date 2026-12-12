@@ -177,6 +177,14 @@ editor's frame, its menu and the footer keep the rows they draw. It takes
 PageUp/PageDown for scrolling, Ctrl+O / shift+Ctrl+O for the command detail
 modes and Ctrl+T for thinking visibility, and otherwise stays out of the way.
 
+On quit, FreeHand writes its own thread to the restored terminal from
+`session_shutdown`, through `/dev/tty` (or `CONOUT$`) so it precedes PiG's
+resume line instead of racing the host's stdout copy. With PiG's default
+`fullscreenExitOutput: transcript`, the dump starts by clearing the screen and
+scrollback PiG just filled; with `resume-hint`, which dumps no transcript, it
+prints without clearing. Either way the console ends with the tree the overlay
+drew, not the host UI that was underneath it.
+
 The overlay is skipped in `-p`, JSON and RPC modes, where there is no terminal
 UI. `ui.go` keeps the rendered frame until the conversation, editor or width
 changes, so the host's invalidation and resize frames do not rebuild the whole
@@ -287,6 +295,10 @@ and `/tree` and `/fork` still work on PiG's log.
   is reserved while empty so the label does not jump
 - a full overlay input queue remounts the UI on a fresh queue rather than leaving the session
   on PiG's transcript
+- quitting prints FreeHand's whole thread into the scrollback in place of PiG's
+  transcript, including turns that had scrolled out of the overlay; the dump
+  clears the host transcript unless `fullscreenExitOutput` is already
+  `resume-hint`
 - a key that cannot start an `@` token skips the completion refresh, while one that can — `@`,
   a control key, a paste, or any key while the text already holds `@` — still refreshes; a
   skipped key still clears the empty-prompt placeholder

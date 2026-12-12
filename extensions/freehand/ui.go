@@ -3,6 +3,7 @@ package freehand
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -1785,6 +1786,51 @@ func (u *uiState) renderBody(width, height int) []string {
 // render draws the overlay's frame: the transcript rows above the host dock.
 func (u *uiState) render(width, height int) []string {
 	return u.renderBody(width, height)
+}
+
+// exitLines renders the whole FreeHand thread for the terminal's scrollback.
+// The overlay lives on the alternate screen, and PiG's fullscreen exit would
+// otherwise print the host transcript that was underneath it.
+func (u *uiState) exitLines(width int) []string {
+	snap := u.snapshot()
+	if width <= 0 {
+		width = snap.width
+	}
+	if width <= 0 {
+		width = 100
+	}
+	lines := snap.transcriptLines(width)
+	for i := range lines {
+		lines[i] = truncateLine(lines[i], width)
+	}
+	return lines
+}
+
+// writeExitDump writes the FreeHand thread as the session's last output. It is
+// called from session_shutdown after PiG's fullscreen renderer has stopped and
+// restored the terminal, so the lines land in the same scrollback the host's
+// transcript would have used. replace clears the host's transcript dump first;
+// without it the console shows PiG's UI above FreeHand's thread.
+func (u *uiState) writeExitDump(w io.Writer, replace bool) error {
+	u.mu.Lock()
+	width := u.width
+	u.mu.Unlock()
+	lines := u.exitLines(width)
+	if len(lines) == 0 {
+		return nil
+	}
+	var out strings.Builder
+	if replace {
+		// PiG printed its own transcript while leaving fullscreen. Erase the
+		// screen and the scrollback it went into, so only FreeHand remains.
+		out.WriteString("\x1b[3J\x1b[H\x1b[2J")
+	}
+	for _, line := range lines {
+		out.WriteString(line)
+		out.WriteByte('\n')
+	}
+	_, err := io.WriteString(w, out.String())
+	return err
 }
 
 func joinRight(left, right string, width int) string {

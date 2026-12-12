@@ -1,6 +1,7 @@
 package freehand
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -178,6 +179,50 @@ func TestLoadedTranscriptShowsThinking(t *testing.T) {
 	got := stripANSI(strings.Join(u.conversationLines(80), "\n"))
 	if !strings.Contains(got, "loaded thought") || !strings.Contains(got, "answer") {
 		t.Fatalf("loaded transcript lost its thinking or reply:\n%s", got)
+	}
+}
+
+func TestExitDumpRendersTheWholeThread(t *testing.T) {
+	u := newUIState()
+	u.width = 60
+	u.scroll = 20
+	u.turns = []uiTurn{
+		{HasUser: true, Prompt: "the first prompt", Done: true, Took: time.Second},
+		{HasUser: true, Prompt: "the last prompt", Done: true, Took: time.Second},
+	}
+	var out bytes.Buffer
+	if err := u.writeExitDump(&out, true); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out.String(), "\x1b[3J\x1b[H\x1b[2J") {
+		t.Fatalf("replacing exit dump did not clear the host transcript: %q", out.String())
+	}
+	got := stripANSI(out.String())
+	for _, want := range []string{"the first prompt", "the last prompt"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("exit dump lost %q:\n%s", want, got)
+		}
+	}
+	for _, line := range strings.Split(strings.TrimSuffix(got, "\n"), "\n") {
+		if width := sdktui.VisibleWidth(line); width > 60 {
+			t.Errorf("exit dump line is %d cells wide, want at most 60: %q", width, line)
+		}
+	}
+}
+
+func TestExitDumpWithoutReplacementKeepsTheScreen(t *testing.T) {
+	u := newUIState()
+	u.width = 60
+	u.turns = []uiTurn{{HasUser: true, Prompt: "kept prompt", Done: true, Took: time.Second}}
+	var out bytes.Buffer
+	if err := u.writeExitDump(&out, false); err != nil {
+		t.Fatal(err)
+	}
+	if strings.HasPrefix(out.String(), "\x1b[3J") {
+		t.Fatalf("an exit dump that should not replace the transcript cleared it: %q", out.String())
+	}
+	if !strings.Contains(stripANSI(out.String()), "kept prompt") {
+		t.Fatalf("exit dump lost the thread: %q", out.String())
 	}
 }
 

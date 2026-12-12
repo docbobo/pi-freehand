@@ -3,6 +3,8 @@ package freehand
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -48,6 +50,36 @@ func Extension() *sdk.Extension {
 		enforceLoadout(ctx)
 		s.installFooter(ctx)
 		s.startUI(ctx)
+		return nil, nil
+	})
+
+	// PiG's fullscreen exit prints its own transcript, which under the overlay
+	// is the host UI rather than FreeHand's thread. This handler writes
+	// FreeHand's thread to the restored terminal before PiG prints the resume
+	// hint, replacing that transcript when the host printed one.
+	e.OnSessionShutdown(func(ctx sdk.Context, data map[string]any) (any, error) {
+		if !active(ctx) || ctx.Mode() != "tui" || !ctx.HasUI() || stringValue(data["reason"]) != "quit" {
+			return nil, nil
+		}
+		if s.ui == nil {
+			return nil, nil
+		}
+		// PiG prints its transcript as it leaves fullscreen unless the user
+		// chose the resume-hint exit; FreeHand's dump replaces that output.
+		replace := true
+		if settings, err := ctx.GetSettings(); err == nil {
+			if output, _ := settings["fullscreenExitOutput"].(string); output == "resume-hint" {
+				replace = false
+			}
+		}
+		// The host copies an extension's stdout on its own goroutine, so a
+		// frame written there could land after PiG's resume line. The terminal
+		// itself is ordered; a fused extension must not touch the process's
+		// stdout, and a run without a terminal has nowhere to print.
+		if tty := openExitTerminal(); tty != nil {
+			defer tty.Close()
+			_ = s.ui.writeExitDump(tty, replace)
+		}
 		return nil, nil
 	})
 
@@ -302,6 +334,20 @@ func Extension() *sdk.Extension {
 	})
 
 	return e
+}
+
+// openExitTerminal opens the controlling terminal for the final dump. It is
+// nil in a run that has none, such as a remote view with no local tty.
+func openExitTerminal() *os.File {
+	if tty, err := os.OpenFile("/dev/tty", os.O_WRONLY, 0); err == nil {
+		return tty
+	}
+	if runtime.GOOS == "windows" {
+		if tty, err := os.OpenFile("CONOUT$", os.O_WRONLY, 0); err == nil {
+			return tty
+		}
+	}
+	return nil
 }
 
 func messagesFrom(value any) []map[string]any {
