@@ -13,6 +13,8 @@
 #   PIGLET_OUT       output path (default: ./pig-<PIGLET>)
 #   PIG_SOURCE_ROOT  PiG source checkout (default: /home/admin/src/PiG)
 #   PIGLET_KEY       signing key (default: ~/.pig/freehand.key)
+#   PACK=upx         compress each Binary with UPX and re-sign it (Linux)
+#   UPX_BIN          UPX executable used by PACK=upx (default: upx)
 #   PIG              pig executable (default: pig)
 #
 # A native build compiles against the PiG source, so it needs a checkout of the
@@ -24,6 +26,8 @@ PIGLET ?= freehand-gc
 PIG_SOURCE_ROOT ?= /home/admin/src/PiG
 PIGLET_KEY ?= $(HOME)/.pig/freehand.key
 PIGLET_OUT ?= $(CURDIR)/pig-$(PIGLET)
+PACK ?=
+UPX_BIN ?= upx
 
 MANIFEST := $(PIGLET).yaml
 # freehand-base.yaml is shared source, not a shipped Binary.
@@ -43,6 +47,10 @@ build: check
 	rm -f "$(PIGLET_OUT)"
 	PIG_SOURCE_ROOT="$(PIG_SOURCE_ROOT)" $(PIG) piglet build "$(MANIFEST)" \
 		--format binary --out "$(PIGLET_OUT)" --sign-key "$(PIGLET_KEY)"
+	@if [ "$(PACK)" = upx ]; then \
+		PIG_SOURCE_ROOT="$(PIG_SOURCE_ROOT)" UPX_BIN="$(UPX_BIN)" scripts/pack-upx.sh \
+			"$(PIGLET_OUT)" "$(PIGLET_OUT)" "$(PIGLET_KEY)"; \
+	fi
 	$(PIG) piglet verify "$(PIGLET_OUT)" --source "$(MANIFEST)"
 	cd "$(dir $(PIGLET_OUT))" && sha256sum "$(notdir $(PIGLET_OUT))" > "$(notdir $(PIGLET_OUT)).sha256"
 	@echo "checksum: $$(cat "$(PIGLET_OUT).sha256")"

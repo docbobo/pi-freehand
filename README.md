@@ -353,6 +353,7 @@ the theme, and the runtime prompt.
 | `.pig/freehand/config.json` | optional: `bash_timeout_s` (default 120), `tool_output_max_chars` (default 40000) |
 | `scripts/test.sh` | runs the Go tests of every extension that has them against the PiG checkout's SDK, falling back to the SDK staged by `pig` |
 | `scripts/bench.sh` | runs the Go micro benchmarks against the same SDK; `make bench` |
+| `scripts/pack-upx.sh` | compresses a signed Binary with UPX, then re-signs the packed bytes from the signed build's manifest; `make PACK=upx` |
 | `scripts/sync-extensions.sh` | re-copies `../pig-extensions/{tokyo-night,opencode-console}` and `../gc-hooks/.pig/extensions/gc-hooks` into `vendor/extensions/`, then validates the Piglets |
 | `vendor/README.md` | which vendored extension comes from which source rig, and why edits there are lost |
 | `scripts/patch-pig.sh` | applies the two PiG patches below to `PIG_SOURCE_ROOT` idempotently |
@@ -364,7 +365,7 @@ the theme, and the runtime prompt.
 | `freehand.yaml` | `freehand-base` with no provider hook; the plain FreeHand binary |
 | `freehand-gc.yaml` | `freehand-base` plus `gc-hooks`; the Gas City binary |
 | `freehand-opencode.yaml` | `freehand-base` plus `gc-hooks` and `opencode-console`; the OpenCode binary, also hooked into Gas City |
-| `Makefile` | builds, verifies and checksums signed binaries for all three Piglets; also `make sync`, `make test` and `make clean` |
+| `Makefile` | builds, verifies and checksums signed binaries for all three Piglets, optionally compressed with UPX (`PACK=upx`); also `make sync`, `make test` and `make clean` |
 
 ## Build a binary
 
@@ -379,6 +380,15 @@ make freehand-opencode
 make PIGLET_OUT=/tmp/fh freehand-gc
 make PIG_SOURCE_ROOT=~/src/PiG PIGLET_KEY=~/.pig/freehand.key freehand-gc
 ```
+
+`make PACK=upx` builds as usual, then compresses the signed Binary with UPX
+and re-signs the packed bytes before verifying and checksumming it. The Piglet
+signature is a trailer over the executable, so it cannot be applied before
+packing: `scripts/pack-upx.sh` reads the manifest from the signed build, packs
+with `--overlay=strip`, and signs the compressed file with the same key. A
+60 MB Binary becomes about 29 MB and starts about 0.25 s slower. UPX 5.3 has
+disabled macOS support (macOS 13+), so use this for the Linux binaries; leave
+the darwin/arm64 build unpacked.
 
 The target names the Piglet (`<name>.yaml` in this folder); it defaults to
 `freehand-gc`, and the output and checksum follow it (`pig-<name>`,
