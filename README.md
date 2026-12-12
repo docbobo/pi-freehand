@@ -125,7 +125,9 @@ so a search and a script read `Searched for 1 pattern, ran 1 script`. A script
 is drawn like a command, with its code square (`󴬰`) in place of the console,
 its first line and a `+N lines` count, and its wall time as the status. A search keeps Nerd Font's magnifier (`󰍉`) where another
 shell command keeps its console (`󰆍`), so the glyph matches the summary's
-wording. Ordinary command and script
+wording. A git command carries a Devicon: diff (``), commit (``),
+branch (``) and merge (``), the plain git mark (``) for any
+other subcommand, and `git grep` stays a search. Ordinary command and script
 output stays out of the transcript. Thinking blocks follow PiG's
 `hideThinkingBlock` setting: shown in the thread's italic thinking tone when it
 is false, hidden when it is true, and Ctrl+T flips both together. A failed

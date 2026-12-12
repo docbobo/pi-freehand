@@ -782,6 +782,28 @@ func TestGlyphsFollowTheCommandKind(t *testing.T) {
 	}
 }
 
+func TestPromptGlyphForGit(t *testing.T) {
+	cases := []struct{ command, want string }{
+		{"git diff", "\ue728  "},
+		{"git diff --stat HEAD", "\ue728  "},
+		{"git commit -m 'Add icons'", "\ue729  "},
+		{"git branch --show-current", "\ue725  "},
+		{"git merge main", "\ue727  "},
+		{"git status", "\ue702  "},
+		{"git log --oneline", "\ue702  "},
+		{"git -C /tmp diff", "\ue728  "},
+		{"git --no-pager log", "\ue702  "},
+		{"cd /tmp && git commit -m x", "\ue729  "},
+		{"git grep foo", "\U000f0349  "},
+		{"go test ./...", "\U000f018d  "},
+	}
+	for _, tc := range cases {
+		if got := promptGlyph("bash", tc.command); got != tc.want {
+			t.Errorf("promptGlyph(%q) = %q, want %q", tc.command, got, tc.want)
+		}
+	}
+}
+
 func TestCommandsModeOmitsTheOutput(t *testing.T) {
 	u := newUIState()
 	u.turns = []uiTurn{{

@@ -2196,12 +2196,18 @@ func scriptFailed(result string) bool {
 // promptGlyph is the prompt a command line carries: Nerd Font's magnifier for
 // a search, its document for a file read, its folder for a directory listing,
 // its console for any other shell command, and its code square for a codemode
-// script, whose first line stands in for the whole script. The glyph follows
-// the same classification the run summary uses, so a search reads as a search
-// in both places. Two spaces keep the command off the glyph's edge.
+// script, whose first line stands in for the whole script. A git command gets
+// its own mark for the subcommand: diff, commit, branch and merge each have
+// one, and every other git subcommand falls back to the plain git mark. The
+// glyph follows the same classification the run summary uses, so a search
+// reads as a search in both places, and git grep keeps the magnifier. Two
+// spaces keep the command off the glyph's edge.
 func promptGlyph(name, command string) string {
 	if name == "codemode" {
 		return "  "
+	}
+	if glyph, ok := gitGlyph(command); ok {
+		return glyph
 	}
 	switch commandKind(command) {
 	case "search":
@@ -2212,6 +2218,31 @@ func promptGlyph(name, command string) string {
 		return "  "
 	default:
 		return "󰆍  "
+	}
+}
+
+// gitGlyph is the prompt a git command line carries. git grep is a search, not
+// a git operation, so it falls through to commandKind's magnifier. A command
+// with no subcommand, or one whose subcommand this does not know, gets the
+// plain git mark.
+func gitGlyph(command string) (string, bool) {
+	if first, _ := commandHead(command); first != "git" {
+		return "", false
+	}
+	sub := gitSubcommand(command)
+	switch sub {
+	case "diff":
+		return "  ", true
+	case "commit":
+		return "  ", true
+	case "branch":
+		return "  ", true
+	case "merge":
+		return "  ", true
+	case "grep":
+		return "", false
+	default:
+		return "  ", true
 	}
 }
 
@@ -2710,10 +2741,10 @@ var (
 	commandSplit = regexp.MustCompile(`\s*(?:&&|\|\||;|\||\n)\s*`)
 )
 
-func commandKind(command string) string {
-	if writePattern.MatchString(command) {
-		return "run"
-	}
+// commandHead names the first command in a shell line, skipping the directory
+// changes and environment assignments that only set up the commands after
+// them. The second word is empty when the command has no argument.
+func commandHead(command string) (first, second string) {
 	for _, seg := range commandSplit.Split(strings.TrimSpace(command), -1) {
 		words := strings.Fields(seg)
 		if len(words) == 0 {
@@ -2723,22 +2754,61 @@ func commandKind(command string) string {
 		case "cd", "export", "set", "source", ".", "pushd", "popd":
 			continue
 		}
-		first := words[0]
-		if len(words) >= 2 && words[0] == "git" && words[1] == "grep" {
-			first = "git grep"
+		if len(words) >= 2 {
+			return words[0], words[1]
 		}
-		switch first {
-		case "grep", "rg", "ag", "ack", "find", "fd", "git grep":
-			return "search"
-		case "cat", "head", "tail", "less", "more", "nl", "wc", "bat":
-			return "read"
-		case "ls", "tree", "du", "exa", "eza":
-			return "list"
-		default:
-			return "run"
-		}
+		return words[0], ""
 	}
-	return "run"
+	return "", ""
+}
+
+// gitSubcommand names the git subcommand in a shell line, skipping git's
+// global options and the arguments they take. It is empty when the line is not
+// a git command or carries no subcommand.
+func gitSubcommand(command string) string {
+	first, _ := commandHead(command)
+	if first != "git" {
+		return ""
+	}
+	for _, seg := range commandSplit.Split(strings.TrimSpace(command), -1) {
+		words := strings.Fields(seg)
+		if len(words) == 0 || words[0] != "git" {
+			continue
+		}
+		for i := 1; i < len(words); i++ {
+			word := words[i]
+			if strings.HasPrefix(word, "-") {
+				switch word {
+				case "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env":
+					i++
+				}
+				continue
+			}
+			return word
+		}
+		return ""
+	}
+	return ""
+}
+
+func commandKind(command string) string {
+	if writePattern.MatchString(command) {
+		return "run"
+	}
+	first, second := commandHead(command)
+	if first == "git" && second == "grep" {
+		first = "git grep"
+	}
+	switch first {
+	case "grep", "rg", "ag", "ack", "find", "fd", "git grep":
+		return "search"
+	case "cat", "head", "tail", "less", "more", "nl", "wc", "bat":
+		return "read"
+	case "ls", "tree", "du", "exa", "eza":
+		return "list"
+	default:
+		return "run"
+	}
 }
 
 func summaryText(commands []string, active bool) string {
