@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 	sdktui "github.com/Pi-in-Go/PiG/extensions/sdk/tui"
@@ -130,17 +129,14 @@ type uiState struct {
 	unsubTheme func()
 	width      int
 	height     int
-	dockRows   int
+	dock       dock
 	dockTimer  *time.Timer
 	wheelTimer *time.Timer
 	wheelDelta int
 	// liveDock reads the rows the host's input dock takes; nil until startUI.
 	liveDock func() (int, error)
-	// dockFromHost records that the host has reported the dock, so the local
-	// estimate from the editor text stops overriding it.
-	dockFromHost bool
-	mount        uint64
-	note         string
+	mount    uint64
+	note     string
 	// liveHeight reads the host's current height; nil until startUI sets it.
 	liveHeight func() int
 	// Render runs again for every host invalidation, including resizes and
@@ -161,7 +157,7 @@ type uiState struct {
 func newUIState() *uiState {
 	// Until the host reports an editor, assume its one-row form: top border,
 	// the input row, bottom border and footer.
-	return &uiState{thread: &thread{tools: map[string]commandRun{}}, promptInput: &promptInput{}, dockRows: 4}
+	return &uiState{thread: &thread{tools: map[string]commandRun{}}, promptInput: &promptInput{}, dock: dock{rows: 4}}
 }
 
 // syncThinkingSetting reads PiG's hideThinkingBlock setting once, when the
@@ -463,28 +459,30 @@ func (u *uiState) refreshLiveDock() bool {
 		return false
 	}
 	rows, ok := dockHeightOf(u.liveDock)
-	return ok && u.setDockRows(rows)
-}
-
-// dockHeightOf reads the host's dock height without letting a stale context,
-// or a host that cannot report it, panic the caller.
-func dockHeightOf(read func() (int, error)) (rows int, ok bool) {
-	defer func() { _ = recover() }()
-	rows, err := read()
-	return rows, err == nil
+	if !ok {
+		return false
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.reportDockLocked(rows)
 }
 
 // setDockRows stores the host's dock height and invalidates the frame when it
 // changed. A reported dock is authoritative: the local estimate from the
 // editor text stops applying.
 func (u *uiState) setDockRows(rows int) bool {
-	if rows <= 0 { // the host reports 0 when it cannot describe the dock
-		return false
-	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.dockFromHost = true
-	return u.setGeometryLocked(&u.dockRows, rows)
+	return u.reportDockLocked(rows)
+}
+
+// reportDockLocked stores the host's dock height. Caller holds u.mu.
+func (u *uiState) reportDockLocked(rows int) bool {
+	_, changed := u.dock.report(rows)
+	if changed {
+		u.cache.invalidate(geometryChanged)
+	}
+	return changed
 }
 
 // heightOf reads the host height without letting a stale context, such as one
@@ -915,13 +913,13 @@ func (u *uiState) snapshot() *uiState {
 		thread:      u.thread.snapshot(),
 		promptInput: u.promptInput.snapshot(),
 		cache:       u.cache,
+		dock:        u.dock,
 		scroll:      u.scroll,
 		note:        u.note,
 		flash:       u.flash,
 		flashUntil:  u.flashUntil,
 		width:       u.width,
 		height:      u.height,
-		dockRows:    u.dockRows,
 	}
 	u.mu.Unlock()
 	return c
@@ -933,7 +931,7 @@ func (u *uiState) snapshot() *uiState {
 // the editor does instead of guessing a fixed height.
 func (u *uiState) measureDock(width int) bool {
 	u.mu.Lock()
-	height, fromHost := u.height, u.dockFromHost
+	height, fromHost := u.height, u.dock.fromHost
 	u.mu.Unlock()
 	if fromHost {
 		return false
@@ -945,18 +943,13 @@ func (u *uiState) measureDock(width int) bool {
 	if err != nil {
 		return false
 	}
-	// The prompt gutter draws "› " before the first row and gives the editor a
-	// width two cells narrower; the editor keeps one more cell for the cursor.
-	content := editorRows(text, max(1, width-3), editorLineLimit(height))
-	content += completionRows(text)
-	rows := content + 3 // top border, content, bottom border, footer
+	rows := u.dock.measure(text, width, height)
 	u.mu.Lock()
-	changed := u.dockRows != rows
+	defer u.mu.Unlock()
+	_, changed := u.dock.estimate(rows)
 	if changed {
-		u.dockRows = rows
 		u.cache.invalidate(geometryChanged)
 	}
-	u.mu.Unlock()
 	return changed
 }
 
@@ -985,38 +978,11 @@ func (u *uiState) refreshDock() {
 	}
 }
 
-func bracketedPasteBody(data string) (string, bool) {
-	const open, close = "\x1b[200~", "\x1b[201~"
-	start := strings.Index(data, open)
-	if start < 0 {
-		return "", false
-	}
-	start += len(open)
-	end := strings.Index(data[start:], close)
-	if end < 0 {
-		return "", false
-	}
-	return data[start : start+end], true
-}
-
-// pasteDockRows is the dock height after inserting a pasted block into the
-// editor at the cursor. Appending the block keeps the line count the editor
-// will draw; a paste that replaces a selection only over-counts, which leaves
-// a gap for the next measurement instead of covering the editor.
-func pasteDockRows(text, body string, width, height int) int {
-	body = strings.ReplaceAll(body, "\r\n", "\n")
-	body = strings.ReplaceAll(body, "\r", "\n")
-	predicted := text + body
-	content := editorRows(predicted, max(1, width-3), editorLineLimit(height))
-	content += completionRows(predicted)
-	return content + 3
-}
-
 // growDockForPaste raises the dock for a paste before the host editor sees it.
 // The later measurement lowers it again if the block replaced existing text.
 func (u *uiState) growDockForPaste(data string) {
 	u.mu.Lock()
-	fromHost := u.dockFromHost
+	fromHost := u.dock.fromHost
 	u.mu.Unlock()
 	if fromHost {
 		return
@@ -1037,78 +1003,14 @@ func (u *uiState) growDockForPaste(data string) {
 	}
 	rows := pasteDockRows(text, body, width, height)
 	u.mu.Lock()
-	grew := rows > u.dockRows
+	_, grew := u.dock.grow(rows)
 	if grew {
-		u.dockRows = rows
+		u.cache.invalidate(geometryChanged)
 	}
 	u.mu.Unlock()
 	if grew {
 		u.touchGeometry()
 	}
-}
-
-// completionRows is the extra dock height an open completion list adds. The
-// overlay must end above it, or the menu it is offering is hidden behind the
-// transcript. The prompt gutter's @ list shows up to eight paths and a position
-// row; PiG's / list shows its five-item window below the editor frame.
-func completionRows(text string) int {
-	lines := strings.Split(text, "\n")
-	last := strings.TrimLeft(lines[len(lines)-1], " \t")
-	if strings.HasPrefix(last, "/") && !strings.ContainsAny(last, " \t") {
-		return 6
-	}
-	fields := strings.Fields(last)
-	if len(fields) > 0 && strings.HasPrefix(fields[len(fields)-1], "@") {
-		return 9
-	}
-	return 0
-}
-
-// editorLineLimit is the editor's visible-line window: 30% of the terminal
-// rows, at least 5.
-func editorLineLimit(height int) int {
-	return max(5, height*3/10)
-}
-
-// editorRows lays text out the way PiG's editor does and counts the content
-// rows it draws, capped at the visible window.
-func editorRows(text string, width, limit int) int {
-	rows := 0
-	for _, line := range strings.Split(text, "\n") {
-		rows += wrappedRows(line, width)
-	}
-	if rows < 1 {
-		rows = 1
-	}
-	return min(rows, max(1, limit))
-}
-
-// wrappedRows counts the rows one logical line takes at width, breaking at a
-// space when the editor's word wrap would.
-func wrappedRows(line string, width int) int {
-	if line == "" {
-		return 1
-	}
-	width = max(1, width)
-	runes := []rune(line)
-	rows, used, space := 1, 0, -1
-	for i, r := range runes {
-		w := max(0, sdktui.VisibleWidth(string(r)))
-		if used+w > width && used > 0 {
-			if space >= 0 && used-space+w <= width {
-				used -= space
-			} else {
-				used = 0
-			}
-			rows++
-			space = -1
-		}
-		used += w
-		if i+1 < len(runes) && unicode.IsSpace(r) && !unicode.IsSpace(runes[i+1]) {
-			space = used
-		}
-	}
-	return rows
 }
 
 // renderBody draws the transcript above the rows the host dock owns.
@@ -1123,7 +1025,7 @@ func (u *uiState) renderBody(width, height int) []string {
 	lines := u.conversationLines(width)
 	scroll := u.scroll
 
-	bodyHeight := height - u.dockRows
+	bodyHeight := height - u.dock.rows
 	if bodyHeight < 1 {
 		bodyHeight = 1
 	}

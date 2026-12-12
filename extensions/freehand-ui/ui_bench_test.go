@@ -187,7 +187,7 @@ func BenchmarkOverlayRender(b *testing.B) {
 		{"live", func(u *uiState) { u.touchLive() }},
 		{"dock", func(u *uiState) {
 			u.mu.Lock()
-			u.dockRows++
+			u.dock.rows++
 			u.cache.invalidate(geometryChanged)
 			u.mu.Unlock()
 		}},

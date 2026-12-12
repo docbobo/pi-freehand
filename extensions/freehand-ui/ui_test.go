@@ -447,7 +447,7 @@ func TestOverlayBodyLeavesHostDockRows(t *testing.T) {
 	if got := len(u.renderBody(80, 20)); got != 16 {
 		t.Fatalf("overlay body rows = %d, want 16: the host dock owns the last 4", got)
 	}
-	u.dockRows = 6 // a three-line prompt: two more content rows
+	u.dock.rows = 6 // a three-line prompt: two more content rows
 	if got := len(u.renderBody(80, 20)); got != 14 {
 		t.Fatalf("overlay body rows = %d, want 14", got)
 	}
@@ -1643,12 +1643,12 @@ func TestRenderFollowsHeightOnlyResize(t *testing.T) {
 	host := 20
 	u.liveHeight = func() int { return host }
 	c := &overlayComponent{u: u, mount: 1}
-	if got := len(c.Render(80)); got != 20-u.dockRows {
-		t.Fatalf("tall frame = %d rows, want %d", got, 20-u.dockRows)
+	if got := len(c.Render(80)); got != 20-u.dock.rows {
+		t.Fatalf("tall frame = %d rows, want %d", got, 20-u.dock.rows)
 	}
 	host = 10
-	if got := len(c.Render(80)); got != 10-u.dockRows {
-		t.Fatalf("after shrinking height the frame = %d rows, want %d", got, 10-u.dockRows)
+	if got := len(c.Render(80)); got != 10-u.dock.rows {
+		t.Fatalf("after shrinking height the frame = %d rows, want %d", got, 10-u.dock.rows)
 	}
 }
 
@@ -1771,8 +1771,8 @@ func TestRenderIgnoresUnreportedHeight(t *testing.T) {
 	}}
 	c := &overlayComponent{u: u, mount: 1}
 	u.liveHeight = func() int { return 0 }
-	if got := len(c.Render(80)); got != 20-u.dockRows {
-		t.Fatalf("unreported height rendered %d rows, want %d", got, 20-u.dockRows)
+	if got := len(c.Render(80)); got != 20-u.dock.rows {
+		t.Fatalf("unreported height rendered %d rows, want %d", got, 20-u.dock.rows)
 	}
 	u.liveHeight = func() int { return 1 }
 	if got := len(c.Render(80)); got != 1 {
@@ -1809,7 +1809,7 @@ func TestRenderTakesTheHostsDockHeight(t *testing.T) {
 	u := newUIState()
 	u.mount = 1
 	u.width, u.height = 80, 20
-	u.dockRows = 4
+	u.dock.rows = 4
 	u.turns = []uiTurn{{
 		HasUser:  true,
 		Messages: []uiMessage{{Role: "assistant", Blocks: []uiBlock{{Kind: "text", Text: strings.Repeat("line\n", 100)}}}},
@@ -1824,8 +1824,8 @@ func TestRenderTakesTheHostsDockHeight(t *testing.T) {
 	if u.measureDock(80) {
 		t.Fatal("the estimate overrode the host's dock")
 	}
-	if u.dockRows != 9 {
-		t.Fatalf("estimate changed the host dock to %d", u.dockRows)
+	if u.dock.rows != 9 {
+		t.Fatalf("estimate changed the host dock to %d", u.dock.rows)
 	}
 }
 
@@ -1847,20 +1847,20 @@ func TestRenderKeepsTheEstimateWithoutAHostDock(t *testing.T) {
 	u := newUIState()
 	u.mount = 1
 	u.width, u.height = 80, 20
-	u.dockRows = 4
+	u.dock.rows = 4
 	u.liveDock = func() (int, error) { return 0, nil }
 	c := &overlayComponent{u: u, mount: 1}
 	if got := len(c.Render(80)); got != 20-4 {
 		t.Fatalf("frame = %d rows, want %d with no host dock", got, 20-4)
 	}
-	if u.dockFromHost {
+	if u.dock.fromHost {
 		t.Fatal("a zero dock was taken as a report")
 	}
 }
 
 func TestSizeStepRedrawsOnADockChange(t *testing.T) {
 	u := newUIState()
-	u.height, u.dockRows = 20, 4
+	u.height, u.dock.rows = 20, 4
 	u.liveHeight = func() int { return 20 }
 	dock := 4
 	u.liveDock = func() (int, error) { return dock, nil }
@@ -1873,30 +1873,30 @@ func TestSizeStepRedrawsOnADockChange(t *testing.T) {
 	if !u.sizeStep() {
 		t.Fatal("watcher stopped on a dock change")
 	}
-	if touched != 1 || u.dockRows != 11 {
-		t.Fatalf("touched=%d dockRows=%d, want 1 and 11", touched, u.dockRows)
+	if touched != 1 || u.dock.rows != 11 {
+		t.Fatalf("touched=%d dockRows=%d, want 1 and 11", touched, u.dock.rows)
 	}
 }
 
 func TestSetDockRowsRejectsAnUnreportedDock(t *testing.T) {
 	u := newUIState()
-	u.dockRows = 4
+	u.dock.rows = 4
 	if u.setDockRows(0) || u.setDockRows(-2) {
 		t.Fatal("an unreported dock counted as a change")
 	}
-	if u.dockFromHost || u.dockRows != 4 {
-		t.Fatalf("unreported dock stored: fromHost=%v rows=%d", u.dockFromHost, u.dockRows)
+	if u.dock.fromHost || u.dock.rows != 4 {
+		t.Fatalf("unreported dock stored: fromHost=%v rows=%d", u.dock.fromHost, u.dock.rows)
 	}
 }
 
 func TestSetDockRowsAcceptsOneRow(t *testing.T) {
 	u := newUIState()
-	u.dockRows = 4
+	u.dock.rows = 4
 	if !u.setDockRows(1) {
 		t.Fatal("a one-row dock was not reported")
 	}
-	if u.dockRows != 1 || !u.dockFromHost {
-		t.Fatalf("one-row dock: rows=%d fromHost=%v, want 1 and true", u.dockRows, u.dockFromHost)
+	if u.dock.rows != 1 || !u.dock.fromHost {
+		t.Fatalf("one-row dock: rows=%d fromHost=%v, want 1 and true", u.dock.rows, u.dock.fromHost)
 	}
 }
 
