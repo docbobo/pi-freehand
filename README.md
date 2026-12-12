@@ -66,7 +66,7 @@ pig -ne --approve -e .pig/extensions/freehand -p "Your prompt"
 
 | Freehand | Here |
 |---|---|
-| descriptive ~200-word prompt | `prompt.md`, byte-identical to upstream, forced onto the request by a `before_agent_start` handler |
+| descriptive ~200-word prompt | `prompt.md`, byte-identical to upstream, forced onto the request by a `before_agent_start` handler; the handler re-adds the project's `AGENTS.md`/`CLAUDE.md` files as a `<project_context>` section, because a forced prompt replaces PiG's section-built one |
 | one `bash` tool, model-set timeouts | `defaultTools: ["bash"]`, `SetActiveTools(["bash", "codemode"])` before each run, and an extension `bash` that shadows PiG's built-in with upstream's description, `timeout_s` default 120 and 40000-char middle truncation |
 | model edits its own transcript | the model edits a `freehand-transcript.jsonl` next to the session file; `context` sends that version, and `turn_end` adopts edits made during the turn |
 | compaction off | `compaction.enabled: false`; PiG keeps its last-resort summarize |

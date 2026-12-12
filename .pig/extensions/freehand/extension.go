@@ -3,6 +3,7 @@ package freehand
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
@@ -387,16 +388,84 @@ var basePromptSections = map[string]bool{
 	"cwd": true, "addendum": true,
 }
 
+// appendExtraSections carries over the prompt sections another extension
+// authored (Gas City's gc-hooks, for one) and the project's context files.
+// before_agent_start options hold the context files, not PiG's built sections,
+// so a forced prompt must build the project_context section itself; otherwise
+// the model never sees the project's AGENTS.md or CLAUDE.md.
 func appendExtraSections(prompt string, options map[string]any) string {
 	sections, _ := options["sections"].(*sdk.SystemPromptSections)
-	if sections == nil {
-		return prompt
-	}
-	for _, section := range *sections {
-		if basePromptSections[section.Name] || section.Value == "" {
-			continue
+	hasProjectContext := false
+	if sections != nil {
+		for _, section := range *sections {
+			if basePromptSections[section.Name] || section.Value == "" {
+				continue
+			}
+			if section.Name == "project_context" {
+				hasProjectContext = true
+			}
+			prompt += "\n\n" + section.Value
 		}
-		prompt += "\n\n" + section.Value
+	}
+	if !hasProjectContext {
+		if section := projectContextSection(options["contextFiles"]); section != "" {
+			prompt += "\n\n" + section
+		}
 	}
 	return prompt
+}
+
+// projectContextSection renders the loaded context files in the shape of PiG's
+// project_context section: the AGENTS.md and CLAUDE.md files the prompt would
+// otherwise carry.
+func projectContextSection(raw any) string {
+	files := contextFilesFromOptions(raw)
+	parts := make([]string, 0, len(files)+1)
+	parts = append(parts, "Project-specific instructions and guidelines:")
+	for _, file := range files {
+		if file.path == "" && file.content == "" {
+			continue
+		}
+		parts = append(parts, `<project_instructions path="`+file.path+`">`+"\n"+file.content+"\n</project_instructions>")
+	}
+	if len(parts) == 1 {
+		return ""
+	}
+	return "<project_context>\n" + strings.Join(parts, "\n\n") + "\n</project_context>"
+}
+
+type promptContextFile struct{ path, content string }
+
+// contextFilesFromOptions accepts the shape the before_agent_start event
+// carries: the SDK type, or the decoded JSON list of {path, content} objects.
+func contextFilesFromOptions(raw any) []promptContextFile {
+	switch files := raw.(type) {
+	case []sdk.SystemPromptContextFile:
+		out := make([]promptContextFile, 0, len(files))
+		for _, file := range files {
+			out = append(out, promptContextFile{path: file.Path, content: file.Content})
+		}
+		return out
+	case []map[string]any:
+		return contextFilesFromMaps(files)
+	case []any:
+		maps := make([]map[string]any, 0, len(files))
+		for _, entry := range files {
+			if values, ok := entry.(map[string]any); ok {
+				maps = append(maps, values)
+			}
+		}
+		return contextFilesFromMaps(maps)
+	}
+	return nil
+}
+
+func contextFilesFromMaps(files []map[string]any) []promptContextFile {
+	out := make([]promptContextFile, 0, len(files))
+	for _, file := range files {
+		path, _ := file["path"].(string)
+		content, _ := file["content"].(string)
+		out = append(out, promptContextFile{path: path, content: content})
+	}
+	return out
 }
