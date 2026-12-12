@@ -300,7 +300,7 @@ func TestFailedCommandAddsCount(t *testing.T) {
 }
 
 func TestSummaryCountsOtherTools(t *testing.T) {
-	if got := summaryTextWithTools([]string{"ls"}, 1, false); got != "Listed 1 directory, used 1 tool" {
+	if got := summaryTextWithTools([]string{"ls"}, 0, 1, false); got != "Listed 1 directory, used 1 tool" {
 		t.Fatalf("summary = %q", got)
 	}
 }
@@ -469,6 +469,60 @@ func TestWrappedUserPromptContinuesOnThread(t *testing.T) {
 	}
 }
 
+func TestUserPromptRendersMarkdown(t *testing.T) {
+	u := newUIState()
+	text := "# GC Role Worker\n\nYou are `rex-gascity/gc.worker`, a **worker**.\n\n- latch beads\n- scope work\n\n```sh\ngc claim\n```"
+	rows := u.userLines(text, 60)
+	lines := stripANSI(strings.Join(rows, "\n"))
+	for _, want := range []string{"GC Role Worker", "You are rex-gascity/gc.worker, a worker.", "- latch beads", "- scope work", "gc claim"} {
+		if !strings.Contains(lines, want) {
+			t.Errorf("user prompt missing %q:\n%s", want, lines)
+		}
+	}
+	for _, unwanted := range []string{"# GC", "`rex-gascity", "**worker**", "```"} {
+		if strings.Contains(lines, unwanted) {
+			t.Errorf("user prompt shows raw Markdown %q:\n%s", unwanted, lines)
+		}
+	}
+	// The band is still the whole width, every row shaded and marked.
+	for i, row := range rows {
+		want := uiUserRest
+		if i == 0 {
+			want = uiUserMark
+		}
+		if got := stripANSI(row); !strings.HasPrefix(got, want) {
+			t.Errorf("row %d = %q, want the %q mark", i, got, want)
+		}
+		if got := sdktui.VisibleWidth(stripANSI(row)); got != 60 {
+			t.Errorf("row %d width = %d, want the full 60: %q", i, got, stripANSI(row))
+		}
+	}
+}
+
+func TestLongPromptCutCannotOpenAFence(t *testing.T) {
+	u := newUIState()
+	raw := []string{"line 0", "line 1", "line 2", "line 3", "line 4", "line 5",
+		"```go", "x := 1", "```", "", "table row", "another row", "```", "Some **bold** text.", "end"}
+	lines := stripANSI(strings.Join(u.userLines(strings.Join(raw, "\n"), 60), "\n"))
+	if !strings.Contains(lines, "… 6 more lines") {
+		t.Fatalf("long prompt was not cut:\n%s", lines)
+	}
+	if !strings.Contains(lines, "Some bold text.") {
+		t.Errorf("the kept tail lost its Markdown, or a fence swallowed it:\n%s", lines)
+	}
+	if strings.Contains(lines, "```") || strings.Contains(lines, "**bold**") {
+		t.Errorf("the cut left a fence marker or raw Markdown:\n%s", lines)
+	}
+}
+
+func TestUserPromptProseKeepsTheBandWeight(t *testing.T) {
+	u := newUIState()
+	rows := u.userLines("plain words", 40)
+	if !strings.Contains(rows[0], "\x1b[1m") {
+		t.Fatalf("user prose is no longer bold: %q", rows[0])
+	}
+}
+
 func TestFailedCommandShowsItsTail(t *testing.T) {
 	u := newUIState()
 	u.turns = []uiTurn{{
@@ -486,6 +540,276 @@ func TestFailedCommandShowsItsTail(t *testing.T) {
 	for _, want := range []string{"Ran 1 shell command · 1 failed", "$ go test ./... · exit 1 · 2.3s", "FAIL package", "Worked for 1s"} {
 		if !strings.Contains(lines, want) {
 			t.Errorf("failed run missing %q:\n%s", want, lines)
+		}
+	}
+}
+
+func TestActivityLineShowsTheRunningScript(t *testing.T) {
+	u := newUIState()
+	u.running = true
+	u.activeTool = "s"
+	u.runStart = time.Now()
+	u.tools["s"] = uiToolState{Name: "codemode", Command: "const files = await tools.bash({command: \"fd\"});", Started: time.Now()}
+	joined := stripANSI(strings.Join(u.conversationLines(100), "\n"))
+	if !strings.Contains(joined, "● Running…") || !strings.Contains(joined, "> const files = await tools.bash") {
+		t.Fatalf("activity line does not show the running script:\n%s", joined)
+	}
+	if strings.Contains(joined, "$ ") {
+		t.Fatalf("the script is drawn as a shell command:\n%s", joined)
+	}
+}
+
+func TestCtrlOCyclesDetailModes(t *testing.T) {
+	u := newUIState()
+	u.scroll = 40
+	u.cycleDetail(false)
+	if u.detail != detailFirst || !strings.Contains(u.flash, "first line of each command") {
+		t.Fatalf("first ctrl+o = mode %d, flash %q", u.detail, u.flash)
+	}
+	if u.scroll != 40 {
+		t.Fatalf("showing the first command lost the scroll offset")
+	}
+	u.cycleDetail(false)
+	if u.detail != detailCommands || !strings.Contains(u.flash, "Showing every command") {
+		t.Fatalf("second ctrl+o = mode %d, flash %q", u.detail, u.flash)
+	}
+	u.cycleDetail(false)
+	if u.detail != detailOutput || !strings.Contains(u.flash, "and its output") {
+		t.Fatalf("third ctrl+o = mode %d, flash %q", u.detail, u.flash)
+	}
+	u.cycleDetail(false)
+	if u.detail != detailFolded || !strings.Contains(u.flash, "Folded") {
+		t.Fatalf("fourth ctrl+o = mode %d, flash %q", u.detail, u.flash)
+	}
+	if u.scroll != 0 {
+		t.Fatalf("folding left the view scrolled")
+	}
+
+	// shift+ctrl+o walks the same ladder backwards, and only landing on the
+	// folded summary resets the scroll.
+	u.scroll = 12
+	u.cycleDetail(true)
+	if u.detail != detailOutput || u.scroll != 12 {
+		t.Fatalf("shift+ctrl+o from folded = mode %d, scroll %d", u.detail, u.scroll)
+	}
+	for i := 0; i < 4; i++ {
+		u.cycleDetail(true)
+	}
+	if u.detail != detailOutput {
+		t.Fatalf("four steps back from output wrapped to mode %d", u.detail)
+	}
+	u.detail = detailFirst
+	u.cycleDetail(true)
+	if u.detail != detailFolded || u.scroll != 0 {
+		t.Fatalf("back to folded = mode %d, scroll %d", u.detail, u.scroll)
+	}
+}
+
+func TestFirstModeShowsOneLinePerCommand(t *testing.T) {
+	u := newUIState()
+	u.turns = []uiTurn{{
+		HasUser: true,
+		Prompt:  "two commands",
+		Messages: []uiMessage{{Role: "assistant", Blocks: []uiBlock{
+			{Kind: "toolCall", ID: "a", Name: "bash", Args: map[string]any{"command": "echo one\necho uno"}},
+			{Kind: "toolCall", ID: "b", Name: "bash", Args: map[string]any{"command": "echo two"}},
+		}}},
+	}}
+	u.tools["a"] = uiToolState{Name: "bash", Command: "echo one\necho uno", Done: true, Result: "OUTPUT-UNO\n[exit 0, 0.0s]"}
+	u.tools["b"] = uiToolState{Name: "bash", Command: "echo two", Done: true, Result: "OUTPUT-TWO\n[exit 0, 0.0s]"}
+
+	u.detail = detailFirst
+	joined := stripANSI(strings.Join(u.conversationLines(100), "\n"))
+	for _, want := range []string{"$ echo one +1 line", "$ echo two"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("first mode missing %q:\n%s", want, joined)
+		}
+	}
+	for _, unwanted := range []string{"echo uno", "OUTPUT-UNO"} {
+		if strings.Contains(joined, unwanted) {
+			t.Fatalf("first mode shows more than each command's first line (%q):\n%s", unwanted, joined)
+		}
+	}
+
+	// The commands mode unfolds the rest of a multi-line command but still
+	// keeps the output back.
+	u.detail = detailCommands
+	commands := stripANSI(strings.Join(u.conversationLines(100), "\n"))
+	if !strings.Contains(commands, "echo uno") || strings.Contains(commands, "OUTPUT-UNO") {
+		t.Fatalf("commands mode should unfold the command but not its output:\n%s", commands)
+	}
+}
+
+func TestSearchGlyphDiffersFromShellGlyph(t *testing.T) {
+	if got := promptGlyph("bash", "rg -n freehand ."); got != "⌕ " {
+		t.Errorf("promptGlyph(search) = %q, want %q", got, "⌕ ")
+	}
+	for _, command := range []string{"go test ./...", "cat main.go", "ls -la"} {
+		if got := promptGlyph("bash", command); got != "$ " {
+			t.Errorf("promptGlyph(%q) = %q, want %q", command, got, "$ ")
+		}
+	}
+	if got := promptGlyph("codemode", "const x = 1;"); got != "> " {
+		t.Errorf("promptGlyph(codemode) = %q, want %q", got, "> ")
+	}
+
+	u := newUIState()
+	u.turns = []uiTurn{{
+		HasUser: true,
+		Prompt:  "look and run",
+		Messages: []uiMessage{{Role: "assistant", Blocks: []uiBlock{
+			{Kind: "toolCall", ID: "s", Name: "bash", Args: map[string]any{"command": "rg -n freehand ."}},
+			{Kind: "toolCall", ID: "r", Name: "bash", Args: map[string]any{"command": "go test ./..."}},
+		}}},
+	}}
+	u.tools["s"] = uiToolState{Name: "bash", Command: "rg -n freehand .", Done: true, Result: "[exit 0, 0.1s]"}
+	u.tools["r"] = uiToolState{Name: "bash", Command: "go test ./...", Done: true, Result: "[exit 0, 0.2s]"}
+	u.detail = detailFirst
+	joined := stripANSI(strings.Join(u.conversationLines(100), "\n"))
+	if !strings.Contains(joined, "⌕ rg -n freehand .") || !strings.Contains(joined, "$ go test ./...") {
+		t.Fatalf("search and shell commands share or lose their glyph:\n%s", joined)
+	}
+}
+
+func TestCommandsModeOmitsTheOutput(t *testing.T) {
+	u := newUIState()
+	u.turns = []uiTurn{{
+		HasUser: true,
+		Prompt:  "say hi",
+		Messages: []uiMessage{
+			{Role: "assistant", Blocks: []uiBlock{{Kind: "toolCall", ID: "t", Name: "bash", Args: map[string]any{"command": "echo hi\necho there"}}}},
+		},
+	}}
+	u.tools["t"] = uiToolState{Name: "bash", Command: "echo hi\necho there", Done: true, Result: "hi there\n[exit 0, 0.0s]"}
+
+	u.detail = detailCommands
+	commands := stripANSI(strings.Join(u.conversationLines(100), "\n"))
+	if !strings.Contains(commands, "$ echo hi +1 line · 0.0s") || !strings.Contains(commands, "echo there") {
+		t.Fatalf("commands mode hides the command or its later lines:\n%s", commands)
+	}
+	if strings.Contains(commands, "hi there") {
+		t.Fatalf("commands mode shows the output:\n%s", commands)
+	}
+
+	u.detail = detailOutput
+	output := stripANSI(strings.Join(u.conversationLines(100), "\n"))
+	if !strings.Contains(output, "hi there") || !strings.Contains(output, "echo there") {
+		t.Fatalf("output mode hides the output or the rest of the command:\n%s", output)
+	}
+}
+
+func TestResponseLanguage(t *testing.T) {
+	cases := []struct {
+		body string
+		call uiBlock
+		want string
+	}{
+		{`{"a":3,"b":2}`, uiBlock{Name: "codemode"}, "json"},
+		{"[1, 2, 3]", uiBlock{Name: "codemode"}, "json"},
+		{"Script error:\nTypeError: nope", uiBlock{Name: "codemode"}, ""},
+		{"diff --git a/x.go b/x.go\n-index", uiBlock{Name: "bash"}, "diff"},
+		{"package main\n", uiBlock{Name: "read", Args: map[string]any{"path": "x.go"}}, "go"},
+		{"package main\n", uiBlock{Name: "bash", Args: map[string]any{"command": "cd x && cat main.go"}}, "go"},
+		{"fn main() {}\n", uiBlock{Name: "bash", Args: map[string]any{"command": "rg main src/lib.rs"}}, ""},
+		{"just words", uiBlock{Name: "bash"}, ""},
+	}
+	for _, c := range cases {
+		if got := responseLanguage(c.body, c.call); got != c.want {
+			t.Errorf("responseLanguage(%q, %s) = %q, want %q", c.body, c.call.Name, got, c.want)
+		}
+	}
+}
+
+func TestCommandLinesCarryTheirLanguage(t *testing.T) {
+	u := newUIState()
+	// With no host highlighter the lines come back plain, but the whole
+	// command is still passed as code: a multi-line command keeps its lines.
+	call := uiBlock{Kind: "toolCall", ID: "t", Name: "bash", Args: map[string]any{"command": "for f in a b; do\n  echo $f\ndone"}}
+	u.tools["t"] = uiToolState{Name: "bash", Command: "for f in a b; do\n  echo $f\ndone", Done: true, Result: "[exit 0, 0.0s]"}
+	lines := stripANSI(strings.Join(u.commandDetail(call, false, detailOutput, 100), "\n"))
+	for _, want := range []string{"$ for f in a b; do +2 lines", "echo $f", "done"} {
+		if !strings.Contains(lines, want) {
+			t.Errorf("command detail missing %q:\n%s", want, lines)
+		}
+	}
+	if got := commandLanguage("codemode"); got != "javascript" {
+		t.Errorf("codemode command language = %q", got)
+	}
+}
+
+func TestReadCommandLanguage(t *testing.T) {
+	cases := map[string]string{
+		"cat main.go":                "go",
+		"cd /tmp && head -20 a.json": "json",
+		"tail -n 5 notes.md":         "markdown",
+		"rg foo main.go":             "",
+		"git diff -- main.go":        "",
+		"cat > out.go <<'EOF'":       "go",
+	}
+	for command, want := range cases {
+		if got := readCommandLanguage(command); got != want {
+			t.Errorf("readCommandLanguage(%q) = %q, want %q", command, got, want)
+		}
+	}
+}
+
+func TestCodemodeRunsFoldWithShellCommands(t *testing.T) {
+	u := newUIState()
+	u.turns = []uiTurn{{
+		HasUser: true,
+		Prompt:  "search both ways",
+		Messages: []uiMessage{
+			{Role: "assistant", Blocks: []uiBlock{
+				{Kind: "toolCall", ID: "shell", Name: "bash", Args: map[string]any{"command": "rg -n freehand ."}},
+				{Kind: "toolCall", ID: "script", Name: "codemode", Args: map[string]any{"code": "return await tools.bash({command: \"fd -e go\"});"}},
+			}},
+		},
+		Done: true, Took: time.Second,
+	}}
+	u.tools["shell"] = uiToolState{Name: "bash", Command: "rg -n freehand .", Done: true, Result: "[exit 0, 0.2s]"}
+	u.tools["script"] = uiToolState{Name: "codemode", Command: "return await tools.bash({command: \"fd -e go\"});", Done: true,
+		Result: "Script completed\nWall time 0.1 seconds\nOutput:\n\nextension.go\n"}
+
+	joined := stripANSI(strings.Join(u.conversationLines(100), "\n"))
+	if !strings.Contains(joined, "Searched for 1 pattern, ran 1 script") {
+		t.Fatalf("codemode did not fold into the command run:\n%s", joined)
+	}
+	if strings.Contains(joined, "codemode(") {
+		t.Fatalf("codemode still renders as a raw tool call:\n%s", joined)
+	}
+
+	// Ctrl+O shows the script like a command: its first line, its own prompt,
+	// and how long it ran.
+	u.detail = detailOutput
+	detail := stripANSI(strings.Join(u.conversationLines(100), "\n"))
+	for _, want := range []string{"⌕ rg -n freehand .", "> return await tools.bash", "0.1s"} {
+		if !strings.Contains(detail, want) {
+			t.Errorf("expanded run missing %q:\n%s", want, detail)
+		}
+	}
+	if strings.Contains(detail, "Script completed") || strings.Contains(detail, "Output:") {
+		t.Errorf("the result header leaked into the output:\n%s", detail)
+	}
+}
+
+func TestFailedScriptShowsItsErrorTail(t *testing.T) {
+	u := newUIState()
+	u.turns = []uiTurn{{
+		HasUser: true,
+		Prompt:  "run a broken script",
+		Messages: []uiMessage{
+			{Role: "assistant", Blocks: []uiBlock{{Kind: "toolCall", ID: "s", Name: "codemode",
+				Args: map[string]any{"code": "return tools.nope();"}}}},
+			{Role: "toolResult", ToolCall: "s", Blocks: []uiBlock{{Kind: "text", Text: "Script failed\nWall time 0.1 seconds\nOutput:\n\nScript error:\nTypeError: tools.nope is not a function"}}},
+		},
+	}}
+	u.tools["s"] = uiToolState{Name: "codemode", Command: "return tools.nope();", Done: true,
+		Result: "Script failed\nWall time 0.1 seconds\nOutput:\n\nScript error:\nTypeError: tools.nope is not a function"}
+
+	joined := stripANSI(strings.Join(u.conversationLines(100), "\n"))
+	for _, want := range []string{"Ran 1 script · 1 failed", "> return tools.nope(); · failed · 0.1s", "TypeError: tools.nope is not a function"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("failed script missing %q:\n%s", want, joined)
 		}
 	}
 }
@@ -802,7 +1126,7 @@ func TestCommandDetailShowsItsTimeout(t *testing.T) {
 	call := uiBlock{Kind: "toolCall", ID: "t", Name: "bash", Args: map[string]any{"command": "sleep 60", "timeout_s": 30}}
 	u.tools["t"] = uiToolState{Name: "bash", Command: "sleep 60", Timeout: 30, HasTimeout: true, Done: true,
 		Result: "output\n[exit 0, 0.0s]"}
-	lines := stripANSI(strings.Join(u.commandDetail(call, false, 100), "\n"))
+	lines := stripANSI(strings.Join(u.commandDetail(call, false, detailFirst, 100), "\n"))
 	if !strings.Contains(lines, "· timeout 30s") {
 		t.Fatalf("command detail hides the model-set timeout:\n%s", lines)
 	}
@@ -826,6 +1150,83 @@ func TestHistoricalEditNotesAreNotReplayed(t *testing.T) {
 		if turn.Note != "" {
 			t.Fatalf("historical edit note was replayed: %q", turn.Note)
 		}
+	}
+}
+
+func TestIssueReferenceIsNotAHeading(t *testing.T) {
+	u := newUIState()
+	rows := u.markdown(uiBranch, uiPipe, "#381's first merge attempt blocked: the worker refused.", 80)
+	if got := stripANSI(rows[0]); !strings.Contains(got, "#381's first merge attempt blocked") {
+		t.Fatalf("an issue reference lost its hash or became a heading: %q", got)
+	}
+	if strings.Contains(rows[0], "\x1b[1m") || strings.Contains(rows[0], "\x1b[3m") || strings.Contains(rows[0], "\x1b[4m") {
+		t.Errorf("an issue reference was styled as a heading: %q", rows[0])
+	}
+	// A heading still needs its hashes and a space.
+	if got := stripANSI(u.markdown(uiBranch, uiPipe, "## Rules", 80)[0]); got != " ├─ Rules" {
+		t.Errorf("real heading = %q", got)
+	}
+	if got := stripANSI(u.markdown(uiBranch, uiPipe, "#hashtag", 80)[0]); !strings.Contains(got, "#hashtag") {
+		t.Errorf("hashtag lost its hash: %q", got)
+	}
+}
+
+func TestHeadingsCarryPigsWeight(t *testing.T) {
+	u := newUIState()
+	h1 := u.markdown(uiBranch, uiPipe, "# One", 40)[0]
+	h2 := u.markdown(uiBranch, uiPipe, "## Two", 40)[0]
+	if !strings.Contains(h1, "\x1b[1m") || !strings.Contains(h1, "\x1b[4m") {
+		t.Errorf("H1 is not bold and underlined: %q", h1)
+	}
+	if !strings.Contains(h2, "\x1b[1m") {
+		t.Errorf("H2 is not bold: %q", h2)
+	}
+	for name, row := range map[string]string{"H1": h1, "H2": h2} {
+		if strings.Contains(row, "\x1b[3m") || strings.Contains(row, "\x1b[4m") && name == "H2" {
+			t.Errorf("%s is styled heavier than PiG draws it: %q", name, row)
+		}
+	}
+}
+
+func TestNestedListsKeepTheirLevel(t *testing.T) {
+	u := newUIState()
+	text := "- merge\n  - re-add the label\n    1. watch the worker\n- then"
+	rows := u.markdown(uiBranch, uiPipe, text, 60)
+	want := map[int]string{
+		0: uiBranch + "- merge",
+		1: uiPipe + "    " + "- re-add the label",
+		2: uiPipe + "        " + "1. watch the worker",
+		3: uiPipe + "- then",
+	}
+	for i, prefix := range want {
+		if got := stripANSI(rows[i]); !strings.HasPrefix(got, prefix) {
+			t.Errorf("row %d = %q, want it to start %q", i, got, prefix)
+		}
+	}
+}
+
+func TestNestedListWrappedTextHangs(t *testing.T) {
+	u := newUIState()
+	rows := u.markdown(uiBranch, uiPipe, "- a bullet whose text is long enough to wrap at forty columns", 34)
+	if len(rows) < 2 {
+		t.Fatalf("bullet did not wrap: %q", rows)
+	}
+	hang := uiPipe + "  " // past the "- " marker
+	if got := stripANSI(rows[1]); !strings.HasPrefix(got, hang) {
+		t.Errorf("wrapped row = %q, want it to hang under the item text at %q", got, hang)
+	}
+}
+
+func TestNestedListIndentYieldsToNarrowThreads(t *testing.T) {
+	u := newUIState()
+	deep := "- a\n  - b\n    - c\n      - d"
+	wide := stripANSI(u.markdown(uiBranch, uiPipe, deep, 60)[3])
+	narrow := stripANSI(u.markdown(uiBranch, uiPipe, deep, 26)[3])
+	if !strings.HasPrefix(wide, uiPipe+"            - d") {
+		t.Errorf("deep row at 60 columns = %q, want the full 12-column indent", wide)
+	}
+	if !strings.HasPrefix(narrow, uiPipe+"    - d") {
+		t.Errorf("deep row at 26 columns = %q, want the indent cut back", narrow)
 	}
 }
 

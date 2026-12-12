@@ -83,7 +83,7 @@ the theme, and the runtime prompt.
 | compaction off | `compaction.enabled: false`; PiG keeps its last-resort summarize |
 | per-turn meter | a `[harness] turn N \| context … \| total in … (cached …) out … \| $… \| … min elapsed` line written into the transcript at `turn_end`; the context figure is the token count of the request that just ran, or — right after an edit is adopted — a size-scaled estimate of the edited transcript, as in upstream (`agent.py:409`, `1044`) |
 | one-line footer | `footer.go` installs PiG's `setFooter` renderer: model · effort on the left, then the context bar and cost on the right |
-| full-screen tree UI | `ui.go` opens a non-capturing `ui.custom` overlay that draws the thread with `›`, `├─`, `│` and `╰─`, shades and truncates your messages, renders Markdown, folds a run of shell commands into `Ran N shell commands` (with the tail of a failed command), and closes each user turn with `✓ Worked for Ns` |
+| full-screen tree UI | `ui.go` opens a non-capturing `ui.custom` overlay that draws the thread with `›`, `├─`, `│` and `╰─`, shades and truncates your messages, renders Markdown for both your prompt and the model's replies, folds a run of shell commands into `Ran N shell commands` (with the tail of a failed command), and closes each user turn with `✓ Worked for Ns` |
 
 ## The UI
 
@@ -101,8 +101,10 @@ the conversation the way FreeHand does:
  ╰─ ✓ Worked for 58s
 ```
 
-Your message is a bold, shaded band across the width, with a prompt over 12
-lines cut to its first six, a count, and its last three. A harness-injected
+Your message is a bold, shaded band across the width, rendered as the same
+Markdown as the model's prose, so a prompt that is a whole document keeps its
+headings, lists and fenced code instead of showing their source. A prompt over
+12 lines is cut to its first six, a count, and its last three. A harness-injected
 message that is one whole `<system-reminder>` block (such as Gas City's deferred
 mail notice) is not yours, so it renders instead as a dim `◇ system reminder`
 note in the thread. A harness note about a transcript edit is drawn as
@@ -110,14 +112,33 @@ note in the thread. A harness note about a transcript edit is drawn as
 FreeHand draws it, instead of the raw `[harness]` line. Before a request has
 reported usage, the note falls back to `861 → 1111 items`. The model's prose is indented under `│` and
 rendered as Markdown (headings, fenced code, lists, quotes, rules, and inline
-bold, italic, code, strikethrough and links).
-Consecutive `bash` calls are folded into one summary by the command they ran
-(`Searched for`, `Read`, `Listed`, `Ran`), in the present tense while one still
-runs and dim once the run is done. Ordinary command output stays out of the
-transcript. Thinking blocks are hidden. A failed command adds `· N failed`
-and shows the command, how it ended, and the last eight lines of its output;
-Ctrl+O expands every command in the run with its whole output and flashes what
-it did.
+bold, italic, code, strikethrough and links). A nested list keeps its levels,
+four columns each as PiG draws them and cut back in a narrow thread, and a
+wrapped item's text hangs past its marker.
+Consecutive `bash` calls and `codemode` scripts are folded into one summary by
+what they ran (`Searched for`, `Read`, `Listed`, `Ran`), in the present tense
+while one still runs and dim once the run is done; a script counts as a script,
+so a search and a script read `Searched for 1 pattern, ran 1 script`. A script
+is drawn like a command, with `>` in place of `$`, its first line and a `+N
+lines` count, and its wall time as the status. A search keeps a loupe (`⌕`) where another
+shell command keeps `$`, so the glyph matches the summary's wording. Ordinary command and script
+output stays out of the transcript. Thinking blocks are hidden. A failed
+command adds `· N failed` and shows the command, how it ended, and the last
+eight lines of its output; a failed script does the same, with its `Script
+error:` tail. Ctrl+O walks four modes — the folded summary, the first line of
+each command, every command and script whole without its output, then every
+command and script whole with its output — and shift+Ctrl+O walks them back;
+each step flashes what it shows. A terminal that cannot tell shift+Ctrl+O from
+Ctrl+O (no Kitty keyboard protocol) sends the same byte, so back becomes
+forward there. The
+first mode gives each command one row: its first line, a `+N lines` count, its
+timeout and how long it ran, and holds back a script's later lines and a
+here-document's body for the next mode. Every command line is highlighted too —
+a shell command as bash, a codemode script as JavaScript — and so is a response
+whose language we can name: a JSON value (what most codemode scripts return,
+console block and all), a unified diff, a file a tool read, typed by its path,
+or a file a shell command printed whole (`cat`, `head`, `tail`). Everything else
+stays dim.
 
 While a request is in flight the thread's live end says what the model is doing
 (`● Thinking…`, `● Writing…` or `● Running…`), how long the turn has taken and
@@ -143,8 +164,8 @@ PiG's transcript.
 The overlay ends above the editor's top border, re-measures the prompt as it
 wraps, and reserves the rows of an open `/` or `@` completion list, so the
 editor's frame, its menu and the footer keep the rows they draw. It takes
-PageUp/PageDown for scrolling and Ctrl+O for command output, and otherwise
-stays out of the way.
+PageUp/PageDown for scrolling and Ctrl+O / shift+Ctrl+O for the command detail
+modes, and otherwise stays out of the way.
 
 The overlay is skipped in `-p`, JSON and RPC modes, where there is no terminal
 UI. `ui.go` keeps the rendered frame until the conversation, editor or width
