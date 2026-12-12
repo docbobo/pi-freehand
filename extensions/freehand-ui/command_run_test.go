@@ -82,3 +82,23 @@ func TestCommandRunMetaCarriesTheTimeout(t *testing.T) {
 		t.Errorf("took = %q, want the result's wall time", meta.Took)
 	}
 }
+
+func TestCommandRunMetaCountsTheRunningClock(t *testing.T) {
+	run := commandRun{
+		Name:    "bash",
+		Command: "sleep 150",
+		Started: time.Now().Add(-5 * time.Second),
+		Result:  "",
+	}
+	meta := run.meta("/repo")
+	took, err := time.ParseDuration(meta.Took)
+	if err != nil {
+		t.Fatalf("took = %q, want a duration: %v", meta.Took, err)
+	}
+	if took < 5*time.Second || took >= 7*time.Second {
+		t.Errorf("took = %q, want about five seconds", meta.Took)
+	}
+	if meta.StatusRole != "accent" {
+		t.Errorf("status role = %q, want accent for a running command", meta.StatusRole)
+	}
+}

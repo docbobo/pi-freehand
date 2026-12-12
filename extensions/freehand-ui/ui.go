@@ -25,8 +25,7 @@ const (
 	uiPipeBlank  = " │"
 	uiActivity   = " ┆" // connects the thread to the live activity line
 	uiClose      = " ╰─ "
-	uiIndent     = " │    "   // tool output, under the thread
-	uiFailure    = " │      " // a failed command's output, one level further in
+	uiIndent     = " │    " // tool output, under the thread
 	uiInputMark  = " › "
 	uiMaxInput   = 8192
 	uiMaxHistory = 100
@@ -723,6 +722,11 @@ func (u *uiState) agentEnd(took time.Duration) {
 func (u *uiState) spin(stop chan struct{}) {
 	ticker := time.NewTicker(uiClockTick)
 	defer ticker.Stop()
+	// The activity line moves on every tick; a running command's clock only
+	// moves on the second. Rebuild the transcript for that second, not for
+	// every shimmer frame.
+	clock := time.NewTicker(time.Second)
+	defer clock.Stop()
 	for {
 		select {
 		case <-stop:
@@ -732,6 +736,13 @@ func (u *uiState) spin(stop chan struct{}) {
 				return
 			}
 			u.touchLive()
+		case <-clock.C:
+			if !u.thread.runningNow() {
+				return
+			}
+			if u.thread.commandRunning() {
+				u.touch()
+			}
 		}
 	}
 }

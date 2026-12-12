@@ -107,6 +107,12 @@ func (r commandRun) meta(session string) commandMeta {
 	if took == "" && r.Duration > 0 {
 		took = formatTook(r.Duration)
 	}
+	// A running command has no duration yet, and its result will only carry
+	// one when it ends. Count from its start so the row shows how long it has
+	// been going while it runs.
+	if took == "" && !r.Done && !r.Started.IsZero() {
+		took = formatTook(time.Since(r.Started))
+	}
 	role := "dim"
 	if !r.Done {
 		role = "accent"

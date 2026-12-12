@@ -143,6 +143,20 @@ func (u *thread) runningNow() bool {
 	return u.running
 }
 
+// commandRunning reports whether a command row is still going. Its clock
+// advances by the second even when the command writes nothing, so the busy
+// ticker has to refresh the transcript for it.
+func (u *thread) commandRunning() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for _, st := range u.tools {
+		if !st.Done && isCommandTool(st.Name) {
+			return true
+		}
+	}
+	return false
+}
+
 func (u *thread) setMeter(seconds time.Duration) {
 	u.mu.Lock()
 	u.pending = seconds
@@ -920,8 +934,14 @@ func (u *thread) commandDetail(call uiBlock, failed bool, mode uiDetail, width i
 	if failed {
 		lead = uiIndent
 	}
+	glyph := promptGlyph(st.Name, command)
+	// The command's text starts past its glyph. Everything that belongs to the
+	// command — the rest of a script, its metadata and its response — hangs
+	// from that column, so the output reads under the command and not under
+	// the glyph.
+	textLead := lead + strings.Repeat(" ", sdktui.VisibleWidth(glyph))
 	out := make([]string, 0, 8)
-	head := u.md().mark(lead) + u.theme.Fg("accent", promptGlyph(st.Name, command)) + first
+	head := u.md().mark(lead) + u.theme.Fg("accent", glyph) + first
 	// The count, duration, timeout, closing status and cwd are not in the
 	// command line. They stay on it while the whole row fits, and otherwise
 	// hang underneath on a row of their own, where wrapping keeps them visible.
@@ -966,10 +986,10 @@ func (u *thread) commandDetail(call uiBlock, failed bool, mode uiDetail, width i
 		if !rest || line == "" {
 			break
 		}
-		out = append(out, u.md().mark(lead+"  ")+truncateLine(styled[i+1], width-sdktui.VisibleWidth(lead)-2))
+		out = append(out, u.md().mark(textLead)+truncateLine(styled[i+1], width-sdktui.VisibleWidth(textLead)))
 	}
 	if metaText != "" {
-		indent := u.md().mark(lead + "   ")
+		indent := u.md().mark(textLead)
 		out = append(out, u.md().wrapStyled(indent, indent, metaText, width)...)
 	}
 	// A running command shows the last three lines it has streamed, so the
@@ -977,7 +997,7 @@ func (u *thread) commandDetail(call uiBlock, failed bool, mode uiDetail, width i
 	// the output belongs to the modes that draw it: the fold hides it and the
 	// output mode shows all of it.
 	if !failed && !st.Done {
-		out = append(out, u.outputLines(st.tail(3), "", uiIndent, width)...)
+		out = append(out, u.outputLines(st.tail(3), "", textLead, width)...)
 	}
 	if failed || mode == detailOutput {
 		var all []string
@@ -1002,11 +1022,7 @@ func (u *thread) commandDetail(call uiBlock, failed bool, mode uiDetail, width i
 		if len(all) == 1 && all[0] == "" {
 			all = nil
 		}
-		lead := uiIndent
-		if failed {
-			lead = uiFailure
-		}
-		out = append(out, u.outputLines(all, lang, lead, width)...)
+		out = append(out, u.outputLines(all, lang, textLead, width)...)
 	}
 	return out
 }

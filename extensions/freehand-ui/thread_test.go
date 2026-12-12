@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	sdktui "github.com/Pi-in-Go/PiG/extensions/sdk/tui"
 )
 
 func newTestThread() *thread { return &thread{tools: map[string]commandRun{}} }
@@ -202,5 +204,63 @@ func TestCommandDetailDoesNotDuplicateOutputInOutputMode(t *testing.T) {
 	got := stripANSI(strings.Join(lines, "\n"))
 	if strings.Count(got, "four") != 1 {
 		t.Fatalf("output mode repeated the tail:\n%s", got)
+	}
+}
+
+// A command's response hangs from the command's text, past its glyph, so the
+// two read as one block whether the command is running, finished or failed.
+func TestCommandOutputAlignsWithTheCommandText(t *testing.T) {
+	call := uiBlock{Kind: "toolCall", ID: "t", Name: "bash", Args: map[string]any{"command": "python3 report.py"}}
+	tests := []struct {
+		name   string
+		done   bool
+		failed bool
+		mode   uiDetail
+	}{
+		{name: "running", mode: detailFirst},
+		{name: "finished", done: true, mode: detailOutput},
+		{name: "failed", done: true, failed: true, mode: detailFolded},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			u := newUIState()
+			u.toolStart("t", "bash", "python3 report.py", "", 0, false)
+			if tc.done {
+				u.toolEnd("t", tc.failed, time.Second, "one\ntwo\nthree\n[exit 0, 1.0s]")
+			} else {
+				u.toolUpdate("t", "one\ntwo\nthree")
+			}
+			lines := u.commandDetail(call, tc.failed, tc.mode, 100)
+			plain := make([]string, len(lines))
+			for i, line := range lines {
+				plain[i] = stripANSI(line)
+			}
+			at := strings.Index(plain[0], "python3 report.py")
+			if at < 0 {
+				t.Fatalf("command row lost the command: %q", plain[0])
+			}
+			want := sdktui.VisibleWidth(plain[0][:at])
+			if len(plain) < 2 {
+				t.Fatalf("command drew no output rows:\n%s", strings.Join(plain, "\n"))
+			}
+			for _, row := range plain[1:] {
+				indent := row[:len(row)-len(strings.TrimLeft(row, " │"))]
+				if got := sdktui.VisibleWidth(indent); got != want {
+					t.Errorf("output starts at column %d, command text at %d:\n%s", got, want, strings.Join(plain, "\n"))
+				}
+			}
+		})
+	}
+}
+
+func TestCommandRunningOnlyWhileACommandRowIsLive(t *testing.T) {
+	u := newUIState()
+	u.toolStart("t", "bash", "sleep 150", "", 0, false)
+	if !u.commandRunning() {
+		t.Fatal("a running command row was not reported")
+	}
+	u.toolEnd("t", false, time.Second, "[exit 0, 1.0s]")
+	if u.commandRunning() {
+		t.Fatal("a finished command row was still reported as running")
 	}
 }
