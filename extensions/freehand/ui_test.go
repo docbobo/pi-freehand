@@ -72,6 +72,21 @@ func TestFormatTook(t *testing.T) {
 	}
 }
 
+func TestCommandStatusParts(t *testing.T) {
+	cases := []struct{ status, took, ending string }{
+		{"2.0s", "2.0s", ""},
+		{"exit 1 · 2.0s", "2.0s", "1"},
+		{"failed · 0.1s", "0.1s", "failed"},
+		{"killed after 120s timeout", "", "killed after 120s timeout"},
+		{"", "", ""},
+	}
+	for _, c := range cases {
+		if took, ending := commandStatusParts(c.status); took != c.took || ending != c.ending {
+			t.Errorf("commandStatusParts(%q) = %q, %q; want %q, %q", c.status, took, ending, c.took, c.ending)
+		}
+	}
+}
+
 func TestMeterSeconds(t *testing.T) {
 	if got, ok := meterSeconds("[harness] turn 2 | context 1,817 / 1,048,576 tokens | total in 1,732 (cached 1,280) out 198 | $0.00 | 0.1 min elapsed"); !ok || got != 6*time.Second {
 		t.Fatalf("meterSeconds = %v, %v, want 6s, true", got, ok)
@@ -167,11 +182,11 @@ func TestActivityLineWhileWaiting(t *testing.T) {
 	u.activeTool = "call-9"
 	u.tools["call-9"] = uiToolState{Name: "bash", Command: "go test ./...", Started: time.Now()}
 	joined = stripANSI(strings.Join(u.conversationLines(80), "\n"))
-	if !strings.Contains(joined, "● Running…") || !strings.Contains(joined, "󰆍 go test ./...") {
+	if !strings.Contains(joined, "● Running…") || !strings.Contains(joined, "󰆍  go test ./...") {
 		t.Fatalf("activity line does not show the running command:\n%s", joined)
 	}
 	connector, activity, command := strings.Index(joined, "\n ┆\n"),
-		strings.Index(joined, "● Running…"), strings.Index(joined, "󰆍 go test ./...")
+		strings.Index(joined, "● Running…"), strings.Index(joined, "󰆍  go test ./...")
 	if !(connector < activity && activity < command) {
 		t.Fatalf("running command is not under the activity line:\n%s", joined)
 	}
@@ -537,7 +552,7 @@ func TestFailedCommandShowsItsTail(t *testing.T) {
 	u.tools["t"] = uiToolState{Name: "bash", Command: "go test ./...", Done: true, Error: true,
 		Result: "ok one\nFAIL package\n[exit 1, 2.3s]"}
 	lines := stripANSI(strings.Join(u.conversationLines(100), "\n"))
-	for _, want := range []string{"Ran 1 shell command · 1 failed", "󰆍 go test ./... · exit 1 · 2.3s", "FAIL package", "Worked for 1s"} {
+	for _, want := range []string{"Ran 1 shell command · 1 failed", "󰆍  go test ./... · 󰔛 2.3s · 󰈆  1", "FAIL package", "Worked for 1s"} {
 		if !strings.Contains(lines, want) {
 			t.Errorf("failed run missing %q:\n%s", want, lines)
 		}
@@ -551,10 +566,10 @@ func TestActivityLineShowsTheRunningScript(t *testing.T) {
 	u.runStart = time.Now()
 	u.tools["s"] = uiToolState{Name: "codemode", Command: "const files = await tools.bash({command: \"fd\"});", Started: time.Now()}
 	joined := stripANSI(strings.Join(u.conversationLines(100), "\n"))
-	if !strings.Contains(joined, "● Running…") || !strings.Contains(joined, " const files = await tools.bash") {
+	if !strings.Contains(joined, "● Running…") || !strings.Contains(joined, "  const files = await tools.bash") {
 		t.Fatalf("activity line does not show the running script:\n%s", joined)
 	}
-	if strings.Contains(joined, "󰆍 ") {
+	if strings.Contains(joined, "󰆍  ") {
 		t.Fatalf("the script is drawn as a shell command:\n%s", joined)
 	}
 }
@@ -620,7 +635,7 @@ func TestFirstModeShowsOneLinePerCommand(t *testing.T) {
 
 	u.detail = detailFirst
 	joined := stripANSI(strings.Join(u.conversationLines(100), "\n"))
-	for _, want := range []string{"󰆍 echo one +1 line", "󰆍 echo two"} {
+	for _, want := range []string{"󰆍  echo one +1 line", "󰆍  echo two"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("first mode missing %q:\n%s", want, joined)
 		}
@@ -640,17 +655,22 @@ func TestFirstModeShowsOneLinePerCommand(t *testing.T) {
 	}
 }
 
-func TestSearchGlyphDiffersFromShellGlyph(t *testing.T) {
-	if got := promptGlyph("bash", "rg -n freehand ."); got != "󰍉 " {
-		t.Errorf("promptGlyph(search) = %q, want %q", got, "󰍉 ")
+func TestGlyphsFollowTheCommandKind(t *testing.T) {
+	cases := []struct{ command, want string }{
+		{"rg -n freehand .", "󰍉  "},
+		{"cat main.go", "󰈙  "},
+		{"head -20 ui.go", "󰈙  "},
+		{"ls -la", "  "},
+		{"tree .", "  "},
+		{"go test ./...", "󰆍  "},
 	}
-	for _, command := range []string{"go test ./...", "cat main.go", "ls -la"} {
-		if got := promptGlyph("bash", command); got != "󰆍 " {
-			t.Errorf("promptGlyph(%q) = %q, want %q", command, got, "󰆍 ")
+	for _, tc := range cases {
+		if got := promptGlyph("bash", tc.command); got != tc.want {
+			t.Errorf("promptGlyph(%q) = %q, want %q", tc.command, got, tc.want)
 		}
 	}
-	if got := promptGlyph("codemode", "const x = 1;"); got != " " {
-		t.Errorf("promptGlyph(codemode) = %q, want %q", got, " ")
+	if got := promptGlyph("codemode", "const x = 1;"); got != "  " {
+		t.Errorf("promptGlyph(codemode) = %q, want %q", got, "  ")
 	}
 
 	u := newUIState()
@@ -666,7 +686,7 @@ func TestSearchGlyphDiffersFromShellGlyph(t *testing.T) {
 	u.tools["r"] = uiToolState{Name: "bash", Command: "go test ./...", Done: true, Result: "[exit 0, 0.2s]"}
 	u.detail = detailFirst
 	joined := stripANSI(strings.Join(u.conversationLines(100), "\n"))
-	if !strings.Contains(joined, "󰍉 rg -n freehand .") || !strings.Contains(joined, "󰆍 go test ./...") {
+	if !strings.Contains(joined, "󰍉  rg -n freehand .") || !strings.Contains(joined, "󰆍  go test ./...") {
 		t.Fatalf("search and shell commands share or lose their glyph:\n%s", joined)
 	}
 }
@@ -684,7 +704,7 @@ func TestCommandsModeOmitsTheOutput(t *testing.T) {
 
 	u.detail = detailCommands
 	commands := stripANSI(strings.Join(u.conversationLines(100), "\n"))
-	if !strings.Contains(commands, "󰆍 echo hi +1 line · 0.0s") || !strings.Contains(commands, "echo there") {
+	if !strings.Contains(commands, "󰆍  echo hi +1 line · 󰔛 0.0s") || !strings.Contains(commands, "echo there") {
 		t.Fatalf("commands mode hides the command or its later lines:\n%s", commands)
 	}
 	if strings.Contains(commands, "hi there") {
@@ -727,7 +747,7 @@ func TestCommandLinesCarryTheirLanguage(t *testing.T) {
 	call := uiBlock{Kind: "toolCall", ID: "t", Name: "bash", Args: map[string]any{"command": "for f in a b; do\n  echo $f\ndone"}}
 	u.tools["t"] = uiToolState{Name: "bash", Command: "for f in a b; do\n  echo $f\ndone", Done: true, Result: "[exit 0, 0.0s]"}
 	lines := stripANSI(strings.Join(u.commandDetail(call, false, detailOutput, 100), "\n"))
-	for _, want := range []string{"󰆍 for f in a b; do +2 lines", "echo $f", "done"} {
+	for _, want := range []string{"󰆍  for f in a b; do +2 lines", "echo $f", "done"} {
 		if !strings.Contains(lines, want) {
 			t.Errorf("command detail missing %q:\n%s", want, lines)
 		}
@@ -782,7 +802,7 @@ func TestCodemodeRunsFoldWithShellCommands(t *testing.T) {
 	// and how long it ran.
 	u.detail = detailOutput
 	detail := stripANSI(strings.Join(u.conversationLines(100), "\n"))
-	for _, want := range []string{"󰍉 rg -n freehand .", " return await tools.bash", "0.1s"} {
+	for _, want := range []string{"󰍉  rg -n freehand .", "  return await tools.bash", "0.1s"} {
 		if !strings.Contains(detail, want) {
 			t.Errorf("expanded run missing %q:\n%s", want, detail)
 		}
@@ -807,7 +827,7 @@ func TestFailedScriptShowsItsErrorTail(t *testing.T) {
 		Result: "Script failed\nWall time 0.1 seconds\nOutput:\n\nScript error:\nTypeError: tools.nope is not a function"}
 
 	joined := stripANSI(strings.Join(u.conversationLines(100), "\n"))
-	for _, want := range []string{"Ran 1 script · 1 failed", " return tools.nope(); · failed · 0.1s", "TypeError: tools.nope is not a function"} {
+	for _, want := range []string{"Ran 1 script · 1 failed", "  return tools.nope(); · 󰔛 0.1s · 󰈆  failed", "TypeError: tools.nope is not a function"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("failed script missing %q:\n%s", want, joined)
 		}
@@ -1003,8 +1023,27 @@ func TestActivityKeepsTheCommandRow(t *testing.T) {
 	if thinking[len(thinking)-1] != "" {
 		t.Fatalf("thinking leaves no empty command row: %q", thinking[len(thinking)-1])
 	}
-	if !strings.Contains(stripANSI(running[len(running)-1]), "󰆍 go test ./...") {
+	if !strings.Contains(stripANSI(running[len(running)-1]), "󰆍  go test ./...") {
 		t.Fatalf("running command does not replace the empty row: %q", running[len(running)-1])
+	}
+}
+
+func TestActivityShowsACwdThatIsNotTheSessionDirectory(t *testing.T) {
+	u := newUIState()
+	u.cwd = "/repo"
+	u.running = true
+	u.phase = "tool"
+	u.runStart = time.Now()
+	u.activeTool = "t"
+	u.tools["t"] = uiToolState{Name: "bash", Command: "go test ./...", Cwd: "/repo/extensions/freehand", Started: time.Now()}
+	line := stripANSI(u.activityLines(100)[len(u.activityLines(100))-1])
+	if !strings.Contains(line, "󰆍  go test ./...") || !strings.Contains(line, " · "+uiTimerGlyph+" ") || !strings.Contains(line, " · "+uiCwdGlyph+"  extensions/freehand") {
+		t.Fatalf("running command hides its cwd: %q", line)
+	}
+	u.tools["t"] = uiToolState{Name: "bash", Command: "go test ./...", Cwd: "/repo", Started: time.Now()}
+	line = stripANSI(u.activityLines(100)[len(u.activityLines(100))-1])
+	if strings.Contains(line, uiCwdGlyph+"  ") {
+		t.Fatalf("session directory is drawn as an explicit cwd: %q", line)
 	}
 }
 
@@ -1127,8 +1166,59 @@ func TestCommandDetailShowsItsTimeout(t *testing.T) {
 	u.tools["t"] = uiToolState{Name: "bash", Command: "sleep 60", Timeout: 30, HasTimeout: true, Done: true,
 		Result: "output\n[exit 0, 0.0s]"}
 	lines := stripANSI(strings.Join(u.commandDetail(call, false, detailFirst, 100), "\n"))
-	if !strings.Contains(lines, "· timeout 30s") {
+	if !strings.Contains(lines, "· 󰔞 30s") {
 		t.Fatalf("command detail hides the model-set timeout:\n%s", lines)
+	}
+}
+
+func TestCommandDetailShowsItsCwd(t *testing.T) {
+	u := newUIState()
+	call := uiBlock{Kind: "toolCall", ID: "t", Name: "bash", Args: map[string]any{
+		"command": "go test ./...", "cwd": "extensions/freehand"}}
+	u.addMessage(uiMessage{Role: "assistant", Blocks: []uiBlock{call}})
+	if got := u.tools["t"].Cwd; got != "extensions/freehand" {
+		t.Fatalf("tool call cwd = %q, want extensions/freehand", got)
+	}
+	u.tools["t"] = uiToolState{Name: "bash", Command: "go test ./...", Cwd: "extensions/freehand", Done: true,
+		Result: "ok\n[exit 0, 0.0s]"}
+	lines := stripANSI(strings.Join(u.commandDetail(call, false, detailFirst, 100), "\n"))
+	if !strings.Contains(lines, "go test ./...") || !strings.Contains(lines, uiCwdGlyph+"  extensions/freehand") {
+		t.Fatalf("command detail hides the cwd:\n%s", lines)
+	}
+	if timing, where := strings.Index(lines, "0.0s"), strings.Index(lines, uiCwdGlyph+"  "); timing < 0 || where < timing {
+		t.Fatalf("cwd does not follow the timing:\n%s", lines)
+	}
+}
+
+func TestCommandDetailLeavesTheDefaultCwdImplicit(t *testing.T) {
+	u := newUIState()
+	call := uiBlock{Kind: "toolCall", ID: "t", Name: "bash", Args: map[string]any{"command": "go test ./..."}}
+	u.tools["t"] = uiToolState{Name: "bash", Command: "go test ./...", Done: true, Result: "[exit 0, 0.0s]"}
+	lines := stripANSI(strings.Join(u.commandDetail(call, false, detailFirst, 100), "\n"))
+	if strings.Contains(lines, uiCwdGlyph+"  ") {
+		t.Fatalf("default cwd is drawn as an explicit one:\n%s", lines)
+	}
+}
+
+func TestShownCwdKeepsTheDefaultImplicitAndShortensBelowIt(t *testing.T) {
+	session := "/home/me/rig"
+	cases := []struct{ dir, want string }{
+		{"", ""},
+		{session, ""},
+		{session + "/", ""},
+		{"extensions/freehand", "extensions/freehand"},
+		{session + "/extensions/freehand", "extensions/freehand"},
+		{"/tmp/other", "/tmp/other"},
+		{"../sibling", "../sibling"},
+		{"~", "~"},
+	}
+	for _, tc := range cases {
+		if got := shownCwd(session, tc.dir); got != tc.want {
+			t.Errorf("shownCwd(%q, %q) = %q, want %q", session, tc.dir, got, tc.want)
+		}
+	}
+	if got := shownCwd("", "extensions/freehand"); got != "extensions/freehand" {
+		t.Errorf("shownCwd without a session = %q", got)
 	}
 }
 
@@ -1521,5 +1611,24 @@ func TestSetDockRowsAcceptsOneRow(t *testing.T) {
 	}
 	if u.dockRows != 1 || !u.dockFromHost {
 		t.Fatalf("one-row dock: rows=%d fromHost=%v, want 1 and true", u.dockRows, u.dockFromHost)
+	}
+}
+
+func TestCommandDetailMovesMetadataUnderWhenTheRowIsTooNarrow(t *testing.T) {
+	u := newUIState()
+	call := uiBlock{Kind: "toolCall", ID: "t", Name: "bash", Args: map[string]any{
+		"command": "go test ./... -run TestTheWholeSuite"}}
+	u.tools["t"] = uiToolState{Name: "bash", Command: "go test ./... -run TestTheWholeSuite", Done: true, Error: true,
+		Result: "FAIL\n[exit 1, 2.3s]"}
+	lines := stripANSI(strings.Join(u.commandDetail(call, false, detailFirst, 30), "\n"))
+	rows := strings.Split(lines, "\n")
+	if len(rows) < 2 {
+		t.Fatalf("narrow row did not move its metadata underneath:\n%s", lines)
+	}
+	if strings.Contains(rows[0], "2.3s") {
+		t.Fatalf("narrow command row still carries its status:\n%s", lines)
+	}
+	if !strings.Contains(rows[1], "󰔛 2.3s · 󰈆  1") {
+		t.Fatalf("status row is missing or in the wrong place:\n%s", lines)
 	}
 }

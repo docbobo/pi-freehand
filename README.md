@@ -54,7 +54,7 @@ the theme, and the runtime prompt.
 | `extensions/freehand/transcript.go` | the editable JSONL transcript, message construction, repair |
 | `extensions/freehand/bash_tool.go` | FreeHand's `bash`: 120 s default, a `cwd` instead of a `cd` prefix, detached-job hint, middle truncation |
 | `extensions/freehand/footer.go` | FreeHand's one-line footer: model and effort, busy hint, context bar, cost; the context figure matches the meter and carries `≈` after an edit estimate |
-| `extensions/freehand/ui.go` | the full-screen FreeHand UI: shaded messages, Markdown replies, folded shell runs with failure tails, turn receipts and the live activity line; it leaves PiG's editor and footer in place and takes PageUp/PageDown and Ctrl+O |
+| `extensions/freehand/ui.go` | the full-screen FreeHand UI: shaded messages, Markdown replies, folded shell runs with failure tails, a non-default working directory after each command's status, turn receipts and the live activity line; it leaves PiG's editor and footer in place and takes PageUp/PageDown and Ctrl+O |
 | `extensions/freehand/ui_test.go` | tests for command classification, summaries, wrapping, scrolling and transcript loading |
 | `extensions/freehand/ui_bench_test.go` | micro benchmarks for the per-frame thread, Markdown, wrapping and command classification |
 | `extensions/prompt-arrow/bench_test.go` | micro benchmarks for the `@` completion scan and list drawing |
@@ -135,14 +135,18 @@ command and script whole with its output — and shift+Ctrl+O walks them back;
 each step flashes what it shows. A terminal that cannot tell shift+Ctrl+O from
 Ctrl+O (no Kitty keyboard protocol) sends the same byte, so back becomes
 forward there. The
-first mode gives each command one row: its first line, a `+N lines` count, its
-timeout and how long it ran, and holds back a script's later lines and a
-here-document's body for the next mode. Every command line is highlighted too —
-a shell command as bash, a codemode script as JavaScript — and so is a response
-whose language we can name: a JSON value (what most codemode scripts return,
-console block and all), a unified diff, a file a tool read, typed by its path,
-or a file a shell command printed whole (`cat`, `head`, `tail`). Everything else
-stays dim.
+first mode gives each command one row: its first line, a `+N lines` count, and
+glyph-first metadata — a timer for how long it ran, a stopped timer for its
+timeout, a door for its exit code and a folder tree for a cwd outside the
+session — and holds back a script's later lines and a here-document's body for
+the next mode. The count and those four stay on that row while it fits; when it
+does not, they move to an indented row underneath and wrap rather than being
+cut off. Every command line is
+highlighted too — a shell command as bash, a codemode script as JavaScript —
+and so is a response whose language we can name: a JSON value (what most
+codemode scripts return, console block and all), a unified diff, a file a tool
+read, typed by its path, or a file a shell command printed whole (`cat`, `head`,
+`tail`). Everything else stays dim.
 
 While a request is in flight the thread's live end says what the model is doing
 (`● Thinking…`, `● Writing…` or `● Running…`), how long the turn has taken and

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -32,6 +33,13 @@ const (
 	uiInputMark  = " › "
 	uiMaxInput   = 8192
 	uiMaxHistory = 100
+	// A command's metadata is glyph-first: a running timer for how long it
+	// took, a stopped one for the timeout the model set, a door for how it
+	// ended, and a folder tree for a cwd outside the session.
+	uiTimerGlyph   = "\U000f051b" // md-timer_outline
+	uiTimeoutGlyph = "\U000f051e" // md-timer_off_outline
+	uiExitGlyph    = "\U000f0206" // md-exit_to_app
+	uiCwdGlyph     = "\uef81"     // fa-folder_tree
 )
 
 const (
@@ -46,6 +54,9 @@ const (
 var (
 	meterElapsed = regexp.MustCompile(`([0-9]+(?:\.[0-9]+)?) min elapsed`)
 	bashExit     = regexp.MustCompile(`\[exit ([0-9]+),`)
+	// durationStatus matches a status field that is only a wall time, so the
+	// rest of the status is how the command ended.
+	durationStatus = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)?(?:ns|µs|ms|s|m|h)$`)
 )
 
 type uiBlock struct {
@@ -77,6 +88,7 @@ type uiTurn struct {
 type uiToolState struct {
 	Name       string
 	Command    string
+	Cwd        string
 	Result     string
 	Timeout    float64
 	HasTimeout bool
@@ -108,6 +120,7 @@ func (d uiDetail) prev() uiDetail { return (d + 3) % 4 }
 type uiState struct {
 	mu         sync.Mutex
 	ctx        sdk.Context
+	cwd        string // the session directory; a command's cwd is shown relative to it
 	theme      sdk.UITheme
 	turns      []uiTurn
 	tools      map[string]uiToolState
@@ -197,6 +210,7 @@ func (s *state) startUI(ctx sdk.Context) {
 		return
 	}
 	u.ctx = ctx
+	u.cwd = ctx.Cwd()
 	// PiG draws its Working loader in the dock. The overlay ends above the
 	// dock instead of covering the whole screen, so that loader would sit
 	// under the thread while FreeHand draws its own activity line. Hide it:
@@ -781,10 +795,14 @@ func (u *uiState) activityLines(width int) []string {
 	// moving up and down a row every time.
 	command := ""
 	if st, ok := u.tools[u.activeTool]; ok && !st.Done && isCommandTool(st.Name) && st.Command != "" {
-		clock := " · " + formatTook(time.Since(st.Started))
-		room := max(12, width-sdktui.VisibleWidth(uiPipe)-2-len(clock))
+		clock := " · " + uiTimerGlyph + " " + formatTook(time.Since(st.Started))
+		if where := shownCwd(u.cwd, st.Cwd); where != "" {
+			clock += " · " + uiCwdGlyph + "  " + where
+		}
+		glyph := promptGlyph(st.Name, st.Command)
+		room := max(12, width-sdktui.VisibleWidth(uiPipe)-sdktui.VisibleWidth(glyph)-sdktui.VisibleWidth(clock))
 		first := strings.SplitN(st.Command, "\n", 2)[0]
-		command = u.mark(uiPipe) + u.theme.Fg("accent", promptGlyph(st.Name, st.Command)) +
+		command = u.mark(uiPipe) + u.theme.Fg("accent", glyph) +
 			truncateLine(cleanText(first), room) + u.theme.Fg("dim", clock)
 	}
 	return append(lines, command)
@@ -916,6 +934,9 @@ func (u *uiState) addMessage(m uiMessage) {
 			} else if b.Name == "codemode" {
 				st.Command = stringValue(b.Args["code"])
 			}
+		}
+		if dir := stringValue(b.Args["cwd"]); dir != "" {
+			st.Cwd = dir
 		}
 		if timeout, ok := numberValue(b.Args["timeout_s"]); ok && timeout > 0 {
 			st.Timeout, st.HasTimeout = timeout, true
@@ -1461,6 +1482,7 @@ func (u *uiState) snapshot() *uiState {
 		gen:        u.gen,
 		geomGen:    u.geomGen,
 		liveGen:    u.liveGen,
+		cwd:        u.cwd,
 		theme:      u.theme,
 		tools:      make(map[string]uiToolState, len(u.tools)),
 		input:      append([]rune(nil), u.input...),
@@ -2045,18 +2067,24 @@ func scriptFailed(result string) bool {
 }
 
 // promptGlyph is the prompt a command line carries: Nerd Font's magnifier for
-// a search, its console for any other shell command, and its code square for a
-// codemode script, whose first line stands in for the whole script. The glyph
-// follows the same classification the run summary uses, so a search reads as a
-// search in both places.
+// a search, its document for a file read, its folder for a directory listing,
+// its console for any other shell command, and its code square for a codemode
+// script, whose first line stands in for the whole script. The glyph follows
+// the same classification the run summary uses, so a search reads as a search
+// in both places. Two spaces keep the command off the glyph's edge.
 func promptGlyph(name, command string) string {
-	switch {
-	case name == "codemode":
-		return " "
-	case commandKind(command) == "search":
-		return "󰍉 "
+	if name == "codemode" {
+		return "  "
+	}
+	switch commandKind(command) {
+	case "search":
+		return "󰍉  "
+	case "read":
+		return "󰈙  "
+	case "list":
+		return "  "
 	default:
-		return "󰆍 "
+		return "󰆍  "
 	}
 }
 
@@ -2129,6 +2157,24 @@ func codemodeParts(result string) (body string, ok bool, status string) {
 		}
 	}
 	return body, ok, status
+}
+
+// commandStatusParts split a bash or codemode status into how long the
+// command ran and how it ended: "2.0s", "exit 1 · 2.0s", "failed · 0.1s" or
+// "killed after 120s timeout". A field that is only a duration is the former;
+// every other field is the latter.
+func commandStatusParts(status string) (took, ending string) {
+	for _, part := range strings.Split(status, " · ") {
+		if part == "" {
+			continue
+		}
+		if durationStatus.MatchString(part) {
+			took = part
+			continue
+		}
+		ending = strings.TrimPrefix(part, "exit ")
+	}
+	return took, ending
 }
 
 // responseLanguage names the language of what a command returned, when it has
@@ -2391,14 +2437,19 @@ func (u *uiState) commandDetail(call uiBlock, failed bool, mode uiDetail, width 
 	} else {
 		body, ok, status = bashParts(st.Result)
 	}
-	if status == "" && st.Duration > 0 {
-		status = formatTook(st.Duration)
+	// The status names how long the command ran and how it ended; the two
+	// draw apart, each behind its own glyph.
+	took, ending := "", ""
+	if st.Done {
+		took, ending = commandStatusParts(status)
 	}
-	// FreeHand marks a failed command's status in the error color, a running
+	if took == "" && st.Duration > 0 {
+		took = formatTook(st.Duration)
+	}
+	// FreeHand marks how a failed command ended in the error color, a running
 	// one in the accent, and a successful one dim.
 	statusRole := "dim"
 	if !st.Done {
-		status = "running"
 		statusRole = "accent"
 	} else if failed || st.Error || !ok {
 		statusRole = "error"
@@ -2409,14 +2460,36 @@ func (u *uiState) commandDetail(call uiBlock, failed bool, mode uiDetail, width 
 	}
 	out := make([]string, 0, 8)
 	head := u.mark(lead) + u.theme.Fg("accent", promptGlyph(call.Name, command)) + first
+	// The count, duration, timeout, closing status and cwd are not in the
+	// command line. They stay on it while the whole row fits, and otherwise
+	// hang underneath on a row of their own, where wrapping keeps them visible.
+	meta := make([]string, 0, 5)
 	if len(lines) > 1 {
-		head += u.theme.Fg("dim", fmt.Sprintf(" +%d line%s", len(lines)-1, plural(len(lines)-1)))
+		meta = append(meta, u.theme.Fg("dim", fmt.Sprintf("+%d line%s", len(lines)-1, plural(len(lines)-1))))
+	}
+	if took != "" {
+		meta = append(meta, u.theme.Fg("dim", uiTimerGlyph+" "+took))
 	}
 	if st.HasTimeout {
-		head += u.theme.Fg("dim", " · timeout "+formatTook(time.Duration(st.Timeout*float64(time.Second))))
+		meta = append(meta, u.theme.Fg("dim", uiTimeoutGlyph+" "+formatTook(time.Duration(st.Timeout*float64(time.Second)))))
 	}
-	if status != "" {
-		head += u.theme.Fg(statusRole, " · "+status)
+	if !st.Done {
+		meta = append(meta, u.theme.Fg("accent", "running"))
+	} else if ending != "" {
+		meta = append(meta, u.theme.Fg(statusRole, uiExitGlyph+"  "+ending))
+	}
+	if where := shownCwd(u.cwd, st.Cwd); where != "" {
+		meta = append(meta, u.theme.Fg("dim", uiCwdGlyph+"  "+where))
+	}
+	metaText := strings.Join(meta, u.theme.Fg("dim", " · "))
+	tailSep := " · "
+	if len(lines) > 1 {
+		// The count keeps the single leading space it has always had.
+		tailSep = " "
+	}
+	if metaText != "" && sdktui.VisibleWidth(head)+sdktui.VisibleWidth(tailSep)+sdktui.VisibleWidth(metaText) <= width {
+		head += u.theme.Fg("dim", tailSep) + metaText
+		metaText = ""
 	}
 	out = append(out, truncateLine(head, width))
 	// The first mode keeps one line per command: the rest of a script or a
@@ -2427,6 +2500,10 @@ func (u *uiState) commandDetail(call uiBlock, failed bool, mode uiDetail, width 
 			break
 		}
 		out = append(out, u.mark(lead+"  ")+truncateLine(styled[i+1], width-sdktui.VisibleWidth(lead)-2))
+	}
+	if metaText != "" {
+		indent := u.mark(lead + "   ")
+		out = append(out, u.wrapStyled(indent, indent, metaText, width)...)
 	}
 	if failed || mode == detailOutput {
 		var all []string
@@ -2458,6 +2535,29 @@ func (u *uiState) commandDetail(call uiBlock, failed bool, mode uiDetail, width 
 		out = append(out, u.outputLines(all, lang, lead, width)...)
 	}
 	return out
+}
+
+// shownCwd names a tool call's cwd for the thread: the session directory is
+// implicit and empty, a directory under it reads relative to it, and anything
+// else stays as the model wrote it. It is called once per command on every
+// frame, so it compares paths and does not stat them.
+func shownCwd(session, dir string) string {
+	if dir == "" || session == "" {
+		return dir
+	}
+	resolved := dir
+	if !filepath.IsAbs(resolved) {
+		resolved = filepath.Join(session, resolved)
+	}
+	resolved = filepath.Clean(resolved)
+	if resolved == filepath.Clean(session) {
+		return ""
+	}
+	if rel, err := filepath.Rel(session, resolved); err == nil &&
+		rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return rel
+	}
+	return dir
 }
 
 func plural(n int) string {
@@ -3314,6 +3414,7 @@ func registerUIEvents(e *sdk.Extension, s *state) {
 		if args := mapValue(data["args"]); args != nil {
 			st := u.tools[id]
 			st.Command = stringValue(args["command"])
+			st.Cwd = stringValue(args["cwd"])
 			if timeout, ok := numberValue(args["timeout_s"]); ok && timeout > 0 {
 				st.Timeout, st.HasTimeout = timeout, true
 			}
