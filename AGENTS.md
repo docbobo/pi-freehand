@@ -152,3 +152,46 @@ Do not `cat` a 2000-line file to find one function.
 Both structural tools return success with zero findings when a pattern is
 subtly wrong. Treat an empty or surprisingly small result as a bug in the
 query: rerun with `rg` or a looser pattern before believing it.
+
+## Parallel tool execution
+
+When the questions are independent, ask them at once. One tool call per
+`rg`/`fd`/`semgrep` invocation spends a whole turn per query; a single
+`codemode` script runs them together and hands the model one filtered result.
+
+Use `codemode` for this, not repeated direct calls:
+
+```js
+const queries = [
+  "rg -n 'func Extension\\(' --glob 'extensions/**/*.go'",
+  "rg -n 'func Extension\\(' --glob 'vendor/extensions/**/*.go'",
+  "rg -n 'func Extension\\(' --glob 'extensions/**/*_test.go'",
+];
+const results = await Promise.all(queries.map((command) => tools.bash({ command })));
+return results.map((text, i) => ({
+  query: queries[i],
+  hits: text.replace(/(?:^|\n)\[(?:exit \d+|killed after)[^\n]*\]$/, "").trim().split("\n").filter(Boolean).slice(0, 5),
+}));
+```
+
+- Keep the `queries` array and the results in one order, so result `i` belongs
+  to query `i`; zip them back together instead of returning bare output.
+- Here `bash` resolves to the command's text, ending in a `[exit N, Xs]` line
+  (or `[killed after Ns timeout]`). A command that fails still resolves with
+  the error text and a non-zero exit: strip the tail before splitting lines,
+  and read it to tell "no matches" from "the command broke". PiG's own `bash`
+  tool instead resolves to `{ output, exit_code, ... }`; adapt if this rig
+  ever drops its own.
+- Filter inside the script. Trim, dedupe, or keep only the first few matches,
+  so the model sees a summary rather than every hit. `max_output_tokens` trims
+  long output but does not make it useful.
+- `Promise.all` rejects on the first call that fails, and the rest are
+  cancelled. For tools that reject rather than return an error — `read` on a
+  missing file, MCP calls with `isError` — use `Promise.allSettled` and report
+  each rejection's `message`.
+- Parallelize only independent work. A pattern chosen from an earlier result
+  stays sequential; follow-up `sed -n 'A,Bp'` reads over ranges you already
+  have can go together in a second script.
+
+The saving is turns: five searches in one script cost one turn and one result,
+where five separate calls cost five.
