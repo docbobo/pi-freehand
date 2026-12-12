@@ -1968,15 +1968,16 @@ func scriptFailed(result string) bool {
 	return strings.HasPrefix(strings.TrimSpace(cleanText(result)), "Script failed")
 }
 
-// promptGlyph is the prompt a command line carries: Nerd Font's magnifier for
-// a search, its console for any other shell command, and its code glyph for a
-// codemode script, whose first line stands in for the whole script. The glyph
-// follows the same classification the run summary uses, so a search reads as a
-// search in both places.
+// promptGlyph is the prompt a command line carries, all three from Nerd Font's
+// Material Design set so one font covers them: the magnifier for a search, the
+// console for any other shell command, and code braces for a codemode script,
+// whose first line stands in for the whole script. The glyph follows the same
+// classification the run summary uses, so a search reads as a search in both
+// places.
 func promptGlyph(name, command string) string {
 	switch {
 	case name == "codemode":
-		return " "
+		return "󰅩 "
 	case commandKind(command) == "search":
 		return "󰍉 "
 	default:
