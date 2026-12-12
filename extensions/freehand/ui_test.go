@@ -795,6 +795,9 @@ func TestPromptGlyphForGit(t *testing.T) {
 		{"git --no-pager log", "\ue702  "},
 		{"cd /tmp && git commit -m x", "\ue729  "},
 		{"git grep foo", "\U000f0349  "},
+		{"gh pr create", "\ue709  "},
+		{"gh release create v0.1.12", "\ue709  "},
+		{"cd /tmp && gh run list", "\ue709  "},
 		{"go test ./...", "\U000f018d  "},
 	}
 	for _, tc := range cases {

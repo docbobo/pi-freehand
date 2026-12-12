@@ -2199,12 +2199,15 @@ func scriptFailed(result string) bool {
 // script, whose first line stands in for the whole script. A git command gets
 // its own mark for the subcommand: diff, commit, branch and merge each have
 // one, and every other git subcommand falls back to the plain git mark. The
-// glyph follows the same classification the run summary uses, so a search
-// reads as a search in both places, and git grep keeps the magnifier. Two
-// spaces keep the command off the glyph's edge.
+// GitHub CLI gets the GitHub mark. The glyph follows the same classification
+// the run summary uses, so a search reads as a search in both places, and git
+// grep keeps the magnifier. Two spaces keep the command off the glyph's edge.
 func promptGlyph(name, command string) string {
 	if name == "codemode" {
 		return "  "
+	}
+	if first, _ := commandHead(command); first == "gh" {
+		return "  "
 	}
 	if glyph, ok := gitGlyph(command); ok {
 		return glyph

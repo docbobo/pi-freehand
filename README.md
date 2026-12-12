@@ -127,7 +127,8 @@ its first line and a `+N lines` count, and its wall time as the status. A search
 shell command keeps its console (`󰆍`), so the glyph matches the summary's
 wording. A git command carries a Devicon: diff (``), commit (``),
 branch (``) and merge (``), the plain git mark (``) for any
-other subcommand, and `git grep` stays a search. Ordinary command and script
+other subcommand, and `git grep` stays a search. The GitHub CLI (`gh`) takes
+the GitHub mark (``). Ordinary command and script
 output stays out of the transcript. Thinking blocks follow PiG's
 `hideThinkingBlock` setting: shown in the thread's italic thinking tone when it
 is false, hidden when it is true, and Ctrl+T flips both together. A failed
