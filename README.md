@@ -119,8 +119,8 @@ Consecutive `bash` calls and `codemode` scripts are folded into one summary by
 what they ran (`Searched for`, `Read`, `Listed`, `Ran`), in the present tense
 while one still runs and dim once the run is done; a script counts as a script,
 so a search and a script read `Searched for 1 pattern, ran 1 script`. A script
-is drawn like a command, with `>` in place of `$`, its first line and a `+N
-lines` count, and its wall time as the status. A search keeps Nerd Font's magnifier (`󰍉`) where another
+is drawn like a command, with its code glyph (`󴬰`) in place of the console,
+its first line and a `+N lines` count, and its wall time as the status. A search keeps Nerd Font's magnifier (`󰍉`) where another
 shell command keeps its console (`󰆍`), so the glyph matches the summary's
 wording. Ordinary command and script
 output stays out of the transcript. Thinking blocks are hidden. A failed

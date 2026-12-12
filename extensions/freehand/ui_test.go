@@ -551,7 +551,7 @@ func TestActivityLineShowsTheRunningScript(t *testing.T) {
 	u.runStart = time.Now()
 	u.tools["s"] = uiToolState{Name: "codemode", Command: "const files = await tools.bash({command: \"fd\"});", Started: time.Now()}
 	joined := stripANSI(strings.Join(u.conversationLines(100), "\n"))
-	if !strings.Contains(joined, "● Running…") || !strings.Contains(joined, "> const files = await tools.bash") {
+	if !strings.Contains(joined, "● Running…") || !strings.Contains(joined, " const files = await tools.bash") {
 		t.Fatalf("activity line does not show the running script:\n%s", joined)
 	}
 	if strings.Contains(joined, "󰆍 ") {
@@ -649,8 +649,8 @@ func TestSearchGlyphDiffersFromShellGlyph(t *testing.T) {
 			t.Errorf("promptGlyph(%q) = %q, want %q", command, got, "󰆍 ")
 		}
 	}
-	if got := promptGlyph("codemode", "const x = 1;"); got != "> " {
-		t.Errorf("promptGlyph(codemode) = %q, want %q", got, "> ")
+	if got := promptGlyph("codemode", "const x = 1;"); got != " " {
+		t.Errorf("promptGlyph(codemode) = %q, want %q", got, " ")
 	}
 
 	u := newUIState()
@@ -782,7 +782,7 @@ func TestCodemodeRunsFoldWithShellCommands(t *testing.T) {
 	// and how long it ran.
 	u.detail = detailOutput
 	detail := stripANSI(strings.Join(u.conversationLines(100), "\n"))
-	for _, want := range []string{"󰍉 rg -n freehand .", "> return await tools.bash", "0.1s"} {
+	for _, want := range []string{"󰍉 rg -n freehand .", " return await tools.bash", "0.1s"} {
 		if !strings.Contains(detail, want) {
 			t.Errorf("expanded run missing %q:\n%s", want, detail)
 		}
@@ -807,7 +807,7 @@ func TestFailedScriptShowsItsErrorTail(t *testing.T) {
 		Result: "Script failed\nWall time 0.1 seconds\nOutput:\n\nScript error:\nTypeError: tools.nope is not a function"}
 
 	joined := stripANSI(strings.Join(u.conversationLines(100), "\n"))
-	for _, want := range []string{"Ran 1 script · 1 failed", "> return tools.nope(); · failed · 0.1s", "TypeError: tools.nope is not a function"} {
+	for _, want := range []string{"Ran 1 script · 1 failed", " return tools.nope(); · failed · 0.1s", "TypeError: tools.nope is not a function"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("failed script missing %q:\n%s", want, joined)
 		}
