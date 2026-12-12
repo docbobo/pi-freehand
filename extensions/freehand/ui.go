@@ -130,6 +130,9 @@ type uiState struct {
 	phase      string // thinking, writing or tool, as FreeHand's activity line names it
 	activeTool string
 	detail     uiDetail // ctrl+o: the folded run, its commands, or their output
+
+	hideThinking bool // PiG hideThinkingBlock: Ctrl+T toggles it
+
 	flash      string
 	flashUntil time.Time
 	spinStop   chan struct{}
@@ -199,6 +202,29 @@ func newUIState() *uiState {
 	return &uiState{tools: map[string]uiToolState{}, dockRows: 4}
 }
 
+// syncThinkingSetting reads PiG's hideThinkingBlock setting once, when the
+// overlay opens. In a running session Ctrl+T owns the choice: the host has no
+// settings-changed event, and a delayed state push must not undo the key the
+// user just pressed.
+func (u *uiState) syncThinkingSetting(ctx sdk.Context) bool {
+	settings, err := ctx.GetSettings()
+	if err != nil {
+		return false
+	}
+	hide := false // PiG's default: thinking is shown
+	if value, ok := settings["hideThinkingBlock"].(bool); ok {
+		hide = value
+	}
+	u.mu.Lock()
+	changed := u.hideThinking != hide
+	u.hideThinking = hide
+	u.mu.Unlock()
+	if changed {
+		u.touch()
+	}
+	return true
+}
+
 // startUI opens the FreeHand-style full-screen transcript. It covers PiG's
 // main transcript but leaves the editor and footer below it to the host.
 func (s *state) startUI(ctx sdk.Context) {
@@ -211,6 +237,11 @@ func (s *state) startUI(ctx sdk.Context) {
 	}
 	u.ctx = ctx
 	u.cwd = ctx.Cwd()
+	if !u.syncThinkingSetting(ctx) {
+		// Settings are replicated after the extension registers. Retry once
+		// rather than opening with the wrong visibility.
+		time.AfterFunc(250*time.Millisecond, func() { u.syncThinkingSetting(ctx) })
+	}
 	// PiG draws its Working loader in the dock. The overlay ends above the
 	// dock instead of covering the whole screen, so that loader would sit
 	// under the thread while FreeHand draws its own activity line. Hide it:
@@ -276,6 +307,14 @@ func (s *state) startUI(ctx sdk.Context) {
 			u.touchLocked()
 			u.mu.Unlock()
 			return sdk.TerminalInputResult{Consume: true}
+		case sdktui.MatchesKey(data, sdktui.Key.Ctrl("t")):
+			// Flip locally as well as letting PiG flip its setting: this
+			// listener runs before the host keybinding, and the host has no
+			// settings-changed event to redraw on.
+			u.mu.Lock()
+			u.hideThinking = !u.hideThinking
+			u.touchLocked()
+			u.mu.Unlock()
 		case sdktui.MatchesKey(data, sdktui.Key.PageUp):
 			u.mu.Lock()
 			u.scrollUp(10)
@@ -1494,6 +1533,9 @@ func (u *uiState) snapshot() *uiState {
 		phase:      u.phase,
 		activeTool: u.activeTool,
 		detail:     u.detail,
+
+		hideThinking: u.hideThinking,
+
 		flash:      u.flash,
 		flashUntil: u.flashUntil,
 		width:      u.width,
@@ -1839,6 +1881,27 @@ func (u *uiState) inputLines(width, height int) []string {
 	return lines
 }
 
+// thinkingLines draws a visible thinking run as PiG does: italic in the theme's
+// thinkingText, hanging from the thread's branch marks. A hidden run draws
+// nothing at all.
+func (u *uiState) thinkingLines(text string, width int) []string {
+	raw := strings.Split(strings.TrimRight(cleanText(text), "\n"), "\n")
+	out := make([]string, 0, len(raw))
+	for i, line := range raw {
+		mark := uiPipe
+		if i == 0 {
+			mark = uiBranch
+		}
+		if strings.TrimSpace(line) == "" {
+			out = append(out, u.mark(mark))
+			continue
+		}
+		styled := u.theme.Italic(u.theme.Fg("thinkingText", line))
+		out = append(out, u.wrapStyled(mark, uiPipe, styled, width)...)
+	}
+	return out
+}
+
 func (u *uiState) conversationLines(width int) []string {
 	lines := u.transcriptLines(width)
 	lines = append(lines, u.activityLines(width)...)
@@ -1888,6 +1951,15 @@ func (u *uiState) transcriptLines(width int) []string {
 			}
 			for _, b := range m.Blocks {
 				switch b.Kind {
+				case "thinking":
+					if u.hideThinking || strings.TrimSpace(b.Text) == "" {
+						continue
+					}
+					if flush() {
+						lines = append(lines, u.mark(uiPipeBlank))
+					}
+					lines = append(lines, u.thinkingLines(b.Text, width)...)
+					lines = append(lines, u.mark(uiPipeBlank))
 				case "text":
 					if strings.TrimSpace(b.Text) == "" {
 						continue
@@ -1907,7 +1979,16 @@ func (u *uiState) transcriptLines(width int) []string {
 		}
 		if t == &u.turns[len(u.turns)-1] && u.streaming != nil {
 			for _, b := range u.streaming.Blocks {
-				if b.Kind == "text" && strings.TrimSpace(b.Text) != "" {
+				if b.Kind == "thinking" {
+					if u.hideThinking || strings.TrimSpace(b.Text) == "" {
+						continue
+					}
+					if flush() {
+						lines = append(lines, u.mark(uiPipeBlank))
+					}
+					lines = append(lines, u.thinkingLines(b.Text, width)...)
+					lines = append(lines, u.mark(uiPipeBlank))
+				} else if b.Kind == "text" && strings.TrimSpace(b.Text) != "" {
 					if flush() {
 						lines = append(lines, u.mark(uiPipeBlank))
 					}

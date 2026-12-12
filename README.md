@@ -54,7 +54,7 @@ the theme, and the runtime prompt.
 | `extensions/freehand/transcript.go` | the editable JSONL transcript, message construction, repair |
 | `extensions/freehand/bash_tool.go` | FreeHand's `bash`: 120 s default, a `cwd` instead of a `cd` prefix, detached-job hint, middle truncation |
 | `extensions/freehand/footer.go` | FreeHand's one-line footer: model and effort, busy hint, context bar, cost; the context figure matches the meter and carries `≈` after an edit estimate |
-| `extensions/freehand/ui.go` | the full-screen FreeHand UI: shaded messages, Markdown replies, folded shell runs with failure tails, a non-default working directory after each command's status, turn receipts and the live activity line; it leaves PiG's editor and footer in place and takes PageUp/PageDown and Ctrl+O |
+| `extensions/freehand/ui.go` | the full-screen FreeHand UI: shaded messages, Markdown replies, folded shell runs with failure tails, a non-default working directory after each command's status, turn receipts and the live activity line; it leaves PiG's editor and footer in place and takes PageUp/PageDown, Ctrl+O and Ctrl+T |
 | `extensions/freehand/ui_test.go` | tests for command classification, summaries, wrapping, scrolling and transcript loading |
 | `extensions/freehand/ui_bench_test.go` | micro benchmarks for the per-frame thread, Markdown, wrapping and command classification |
 | `extensions/prompt-arrow/bench_test.go` | micro benchmarks for the `@` completion scan and list drawing |
@@ -126,7 +126,9 @@ is drawn like a command, with its code square (`󴬰`) in place of the console,
 its first line and a `+N lines` count, and its wall time as the status. A search keeps Nerd Font's magnifier (`󰍉`) where another
 shell command keeps its console (`󰆍`), so the glyph matches the summary's
 wording. Ordinary command and script
-output stays out of the transcript. Thinking blocks are hidden. A failed
+output stays out of the transcript. Thinking blocks follow PiG's
+`hideThinkingBlock` setting: shown in the thread's italic thinking tone when it
+is false, hidden when it is true, and Ctrl+T flips both together. A failed
 command adds `· N failed` and shows the command, how it ended, and the last
 eight lines of its output; a failed script does the same, with its `Script
 error:` tail. Ctrl+O walks four modes — the folded summary, the first line of
@@ -172,8 +174,8 @@ PiG's transcript.
 The overlay ends above the editor's top border, re-measures the prompt as it
 wraps, and reserves the rows of an open `/` or `@` completion list, so the
 editor's frame, its menu and the footer keep the rows they draw. It takes
-PageUp/PageDown for scrolling and Ctrl+O / shift+Ctrl+O for the command detail
-modes, and otherwise stays out of the way.
+PageUp/PageDown for scrolling, Ctrl+O / shift+Ctrl+O for the command detail
+modes and Ctrl+T for thinking visibility, and otherwise stays out of the way.
 
 The overlay is skipped in `-p`, JSON and RPC modes, where there is no terminal
 UI. `ui.go` keeps the rendered frame until the conversation, editor or width

@@ -98,6 +98,7 @@ func TestMeterSeconds(t *testing.T) {
 
 func TestConversationRendering(t *testing.T) {
 	u := newUIState()
+	u.hideThinking = true
 	u.turns = []uiTurn{{
 		HasUser: true,
 		Prompt:  "Run echo hi with bash, then say done.",
@@ -132,6 +133,51 @@ func TestConversationRendering(t *testing.T) {
 		if strings.Contains(joined, unwanted) {
 			t.Errorf("conversation shows %q:\n%s", unwanted, joined)
 		}
+	}
+}
+
+func TestThinkingBlocksFollowSetting(t *testing.T) {
+	render := func(hide, streaming bool) string {
+		u := newUIState()
+		u.hideThinking = hide
+		u.turns = []uiTurn{{HasUser: true, Prompt: "explain"}}
+		blocks := []uiBlock{
+			{Kind: "thinking", Text: "reasoning about the fixture"},
+			{Kind: "text", Text: "answer"},
+		}
+		if streaming {
+			u.streaming = &uiMessage{Role: "assistant", Blocks: blocks}
+		} else {
+			u.turns[0].Messages = []uiMessage{{Role: "assistant", Blocks: blocks}}
+		}
+		return stripANSI(strings.Join(u.snapshot().conversationLines(80), "\n"))
+	}
+	for _, streaming := range []bool{false, true} {
+		if got := render(true, streaming); strings.Contains(got, "reasoning about the fixture") {
+			t.Errorf("hidden thinking is shown (streaming %v):\n%s", streaming, got)
+		}
+		got := render(false, streaming)
+		if !strings.Contains(got, "reasoning about the fixture") {
+			t.Errorf("visible thinking is missing (streaming %v):\n%s", streaming, got)
+		}
+		if !strings.Contains(got, "answer") {
+			t.Errorf("thinking hides the reply (streaming %v):\n%s", streaming, got)
+		}
+	}
+}
+
+func TestLoadedTranscriptShowsThinking(t *testing.T) {
+	path := t.TempDir() + "/transcript.jsonl"
+	entry := `{"role":"assistant","content":[{"type":"thinking","thinking":"loaded thought"},{"type":"text","text":"answer"}]}` + "\n"
+	if err := os.WriteFile(path, []byte(entry), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	u := newUIState()
+	u.hideThinking = false
+	u.loadTranscript(path)
+	got := stripANSI(strings.Join(u.conversationLines(80), "\n"))
+	if !strings.Contains(got, "loaded thought") || !strings.Contains(got, "answer") {
+		t.Fatalf("loaded transcript lost its thinking or reply:\n%s", got)
 	}
 }
 
