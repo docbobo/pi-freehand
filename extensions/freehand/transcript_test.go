@@ -111,7 +111,7 @@ func TestStableIgnoresKeyOrder(t *testing.T) {
 }
 
 func TestWriteTranscriptKeepsIDsUnique(t *testing.T) {
-	s := &state{}
+	s := &transcript{}
 	s.items = []map[string]any{message("user", text("one")), message("assistant", text("two"))}
 	s.ids = []string{"m1", "m1"}
 	path := filepath.Join(t.TempDir(), transcriptName)
@@ -134,7 +134,7 @@ func TestWriteTranscriptKeepsIDsUnique(t *testing.T) {
 }
 
 func TestFromLinesReordersRewritesAddsAndDeletes(t *testing.T) {
-	s := &state{nextID: 3}
+	s := &transcript{nextID: 3}
 	originalUser := message("user", text("hello"))
 	originalAssistant := message("assistant", text("hi"))
 	s.items = []map[string]any{originalUser, originalAssistant}
@@ -170,7 +170,7 @@ func TestFromLinesReordersRewritesAddsAndDeletes(t *testing.T) {
 }
 
 func TestFromLinesRejectsNonTextContent(t *testing.T) {
-	s := &state{nextID: 2}
+	s := &transcript{nextID: 2}
 	s.items = []map[string]any{message("user", text("hello"))}
 	s.ids = []string{"m1"}
 	lines, _ := parseLines(`{"role":"user","content":42}`)
@@ -215,7 +215,7 @@ func TestRepairPairsToolsAndDropsOrphans(t *testing.T) {
 
 func TestAdoptEditedTranscriptRewritesAddsAndReorders(t *testing.T) {
 	dir := t.TempDir()
-	s := &state{nextID: 4}
+	s := &transcript{nextID: 4}
 	s.items = []map[string]any{
 		message("user", text("hello")),
 		message("assistant", text("hi")),
@@ -270,7 +270,7 @@ func TestAddedImageIsReadFromDisk(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "shot.png"), png, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s := &state{nextID: 1}
+	s := &transcript{nextID: 1}
 	line := map[string]any{"role": "user", "content": []any{map[string]any{"type": "image", "path": "shot.png"}}}
 	built := s.addedMessageAt(line, dir, sdk.Context{})
 	if built == nil || stringValue(built["role"]) != "user" {
@@ -287,7 +287,7 @@ func TestAddedImageIsReadFromDisk(t *testing.T) {
 }
 
 func TestRestoreLastGoodKeepsThePrompt(t *testing.T) {
-	s := &state{nextID: 4}
+	s := &transcript{nextID: 4}
 	s.lastGood = []map[string]any{message("user", text("earlier"))}
 	s.extraSinceGood = []map[string]any{message("user", text("to be rejected"))}
 	s.editedPending = true

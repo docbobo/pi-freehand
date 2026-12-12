@@ -2,10 +2,8 @@ package freehand
 
 import (
 	"context"
-	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -32,89 +30,6 @@ type contextInputs struct {
 	goos       string
 	goarch     string
 	now        time.Time
-}
-
-// contextBlock builds the <context> block FreeHand puts before the first user
-// message. PiG hands the extension the context files and skills it loaded; the
-// environment and the MCP server list are gathered here. The block is built
-// once, on the first request of a new session, and then lives in the
-// transcript like upstream's first message.
-func (s *state) contextBlock(ctx sdk.Context) string {
-	files, skills := s.contextFiles, s.contextSkills
-	if !s.contextCaptured || files == nil || skills == nil {
-		if options, err := ctx.GetSystemPromptOptions(); err == nil {
-			if files == nil {
-				files = contextFilesFromOptions(options.ContextFiles)
-			}
-			if skills == nil {
-				skills = options.Skills
-			}
-		}
-	}
-	agentDir, _ := sdk.AgentDir()
-	names := []string{}
-	if servers, err := ctx.GetMcpServers(); err == nil {
-		for _, server := range servers {
-			names = append(names, server.Name)
-		}
-	}
-	shell := filepath.Base(os.Getenv("SHELL"))
-	if shell == "" || shell == "." || shell == string(filepath.Separator) {
-		shell = "sh"
-	}
-	cwd := ctx.Cwd()
-	return renderContextBlock(contextInputs{
-		cwd:        cwd,
-		agentDir:   agentDir,
-		gitRoot:    gitToplevel(cwd),
-		files:      files,
-		skills:     skills,
-		mcpServers: names,
-		shell:      shell,
-		goos:       runtime.GOOS,
-		goarch:     runtime.GOARCH,
-		now:        time.Now(),
-	})
-}
-
-// injectContext prepends the context block to the first user message of a new
-// session. It returns whether it changed the transcript.
-func (s *state) injectContext(ctx sdk.Context) bool {
-	if !s.contextPending {
-		return false
-	}
-	block := s.contextBlock(ctx)
-	if block == "" {
-		return false
-	}
-	return s.injectContextBlock(block)
-}
-
-func (s *state) injectContextBlock(block string) bool {
-	if !s.contextPending {
-		return false
-	}
-	for index, message := range s.items {
-		if stringValue(message["role"]) != "user" {
-			continue
-		}
-		content := message["content"]
-		text := strings.TrimSpace(contentText(content))
-		// A harness-injected reminder is not the person's first message.
-		if strings.HasPrefix(text, "<system-reminder>") {
-			continue
-		}
-		if strings.HasPrefix(text, "<context>") {
-			s.contextPending = false
-			return false
-		}
-		updated := copyMap(message)
-		updated["content"] = prependContext(content, block)
-		s.items[index] = updated
-		s.contextPending = false
-		return true
-	}
-	return false
 }
 
 // renderContextBlock is upstream session.context_block: environment, the

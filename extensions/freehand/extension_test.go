@@ -141,7 +141,7 @@ func TestVisibleUserTextStripsContext(t *testing.T) {
 }
 
 func TestInjectContextSkipsRemindersAndUsesTheFirstUserMessage(t *testing.T) {
-	s := &state{contextPending: true}
+	s := &transcript{contextPending: true}
 	s.items = []map[string]any{
 		{"role": "custom", "content": "primed"},
 		{"role": "user", "content": "<system-reminder>\nmail\n</system-reminder>"},
@@ -162,7 +162,7 @@ func TestInjectContextSkipsRemindersAndUsesTheFirstUserMessage(t *testing.T) {
 }
 
 func TestInjectContextLeavesAnExistingBlock(t *testing.T) {
-	s := &state{contextPending: true}
+	s := &transcript{contextPending: true}
 	s.items = []map[string]any{{"role": "user", "content": "<context>\nold\n</context>\n\nhello"}}
 	if s.injectContextBlock("CTX\n") {
 		t.Fatal("context was injected twice")
