@@ -6,7 +6,6 @@ import (
 	"io"
 	"math"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -86,19 +85,6 @@ type uiTurn struct {
 	Took time.Duration
 }
 
-type uiToolState struct {
-	Name       string
-	Command    string
-	Cwd        string
-	Result     string
-	Timeout    float64
-	HasTimeout bool
-	Done       bool
-	Error      bool
-	Duration   time.Duration
-	Started    time.Time
-}
-
 // uiDetail is how much of a run the thread shows. Ctrl+O walks the modes in
 // order, shift+Ctrl+O walks them back, and either way the ladder wraps to the
 // folded summary: the summary alone, then the
@@ -124,7 +110,7 @@ type uiState struct {
 	cwd        string // the session directory; a command's cwd is shown relative to it
 	theme      sdk.UITheme
 	turns      []uiTurn
-	tools      map[string]uiToolState
+	tools      map[string]commandRun
 	streaming  *uiMessage
 	running    bool
 	runStart   time.Time
@@ -197,10 +183,17 @@ type uiState struct {
 	cacheThread bool
 }
 
+// md is the thread renderer for the current theme. The renderer has no state
+// beyond the theme, so a theme change is visible to the next render without a
+// cache to clear.
+func (u *uiState) md() markdownRenderer {
+	return markdownRenderer{theme: u.theme}
+}
+
 func newUIState() *uiState {
 	// Until the host reports an editor, assume its one-row form: top border,
 	// the input row, bottom border and footer.
-	return &uiState{tools: map[string]uiToolState{}, dockRows: 4}
+	return &uiState{tools: map[string]commandRun{}, dockRows: 4}
 }
 
 // syncThinkingSetting reads PiG's hideThinkingBlock setting once, when the
@@ -829,24 +822,21 @@ func (u *uiState) activityLines(width int) []string {
 	if tail := " · esc to interrupt"; sdktui.VisibleWidth(head)+len(trail)+len(tail)+1 <= width {
 		trail += tail
 	}
-	lines := []string{u.mark(uiActivity), truncateLine(head+u.theme.Fg("dim", trail), width)}
+	lines := []string{u.md().mark(uiActivity), truncateLine(head+u.theme.Fg("dim", trail), width)}
 	// Keep the command row even while there is no command: FreeHand's label
 	// then stays put when thinking turns into running and back, instead of
 	// moving up and down a row every time.
 	command := ""
 	if st, ok := u.tools[u.activeTool]; ok && !st.Done && isCommandTool(st.Name) && st.Command != "" {
-		shown, cwd := st.Command, st.Cwd
-		if st.Name == "bash" {
-			shown, cwd = shownCommand(u.cwd, cwd, shown)
-		}
+		shown, _ := st.display(u.cwd)
 		clock := " · " + uiTimerGlyph + " " + formatTook(time.Since(st.Started))
-		if where := shownCwd(u.cwd, cwd); where != "" {
+		if where := st.workingDir(u.cwd); where != "" {
 			clock += " · " + uiCwdGlyph + "  " + where
 		}
 		glyph := promptGlyph(st.Name, shown)
 		room := max(12, width-sdktui.VisibleWidth(uiPipe)-sdktui.VisibleWidth(glyph)-sdktui.VisibleWidth(clock))
 		first := strings.SplitN(shown, "\n", 2)[0]
-		command = u.mark(uiPipe) + u.theme.Fg("accent", glyph) +
+		command = u.md().mark(uiPipe) + u.theme.Fg("accent", glyph) +
 			truncateLine(cleanText(first), room) + u.theme.Fg("dim", clock)
 	}
 	return append(lines, command)
@@ -882,7 +872,7 @@ func (u *uiState) flashLines(width int) []string {
 	if u.flash == "" || !time.Now().Before(u.flashUntil) {
 		return nil
 	}
-	return []string{u.mark(uiPipe) + u.theme.Fg("dim", truncateLine(u.flash, max(1, width-sdktui.VisibleWidth(uiPipe))))}
+	return []string{u.md().mark(uiPipe) + u.theme.Fg("dim", truncateLine(u.flash, max(1, width-sdktui.VisibleWidth(uiPipe))))}
 }
 
 func (u *uiState) currentTurn() *uiTurn {
@@ -1075,7 +1065,7 @@ func (u *uiState) loadTranscript(path string) {
 func (u *uiState) replaceFromLines(lines []string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.turns, u.tools, u.streaming = nil, map[string]uiToolState{}, nil
+	u.turns, u.tools, u.streaming = nil, map[string]commandRun{}, nil
 	var pending time.Duration
 	for _, line := range lines {
 		if strings.TrimSpace(line) == "" {
@@ -1529,7 +1519,7 @@ func (u *uiState) snapshot() *uiState {
 		liveGen:    u.liveGen,
 		cwd:        u.cwd,
 		theme:      u.theme,
-		tools:      make(map[string]uiToolState, len(u.tools)),
+		tools:      make(map[string]commandRun, len(u.tools)),
 		input:      append([]rune(nil), u.input...),
 		cursor:     u.cursor,
 		scroll:     u.scroll,
@@ -1851,13 +1841,6 @@ func joinRight(left, right string, width int) string {
 	return left + strings.Repeat(" ", width-lw-rw) + right
 }
 
-func truncateLine(line string, width int) string {
-	if width <= 0 {
-		return ""
-	}
-	return sdktui.TruncateToWidth(line, width, "", false)
-}
-
 // uiInputRow is one visual row of the editor: the rune range it shows. A hard
 // line break is not part of any row.
 type uiInputRow struct {
@@ -1944,11 +1927,11 @@ func (u *uiState) thinkingLines(text string, width int) []string {
 			mark = uiBranch
 		}
 		if strings.TrimSpace(line) == "" {
-			out = append(out, u.mark(mark))
+			out = append(out, u.md().mark(mark))
 			continue
 		}
 		styled := u.theme.Italic(u.theme.Fg("thinkingText", line))
-		out = append(out, u.wrapStyled(mark, uiPipe, styled, width)...)
+		out = append(out, u.md().wrapStyled(mark, uiPipe, styled, width)...)
 	}
 	return out
 }
@@ -1985,7 +1968,7 @@ func (u *uiState) transcriptLines(width int) []string {
 			} else {
 				lines = append(lines, u.userLines(t.Prompt, width)...)
 			}
-			lines = append(lines, u.mark(uiPipeBlank))
+			lines = append(lines, u.md().mark(uiPipeBlank))
 		}
 		pending := make([]uiBlock, 0, 4)
 		flush := func() bool {
@@ -2007,10 +1990,10 @@ func (u *uiState) transcriptLines(width int) []string {
 						continue
 					}
 					if flush() {
-						lines = append(lines, u.mark(uiPipeBlank))
+						lines = append(lines, u.md().mark(uiPipeBlank))
 					}
 					lines = append(lines, u.thinkingLines(b.Text, width)...)
-					lines = append(lines, u.mark(uiPipeBlank))
+					lines = append(lines, u.md().mark(uiPipeBlank))
 				case "text":
 					if strings.TrimSpace(b.Text) == "" {
 						continue
@@ -2019,10 +2002,10 @@ func (u *uiState) transcriptLines(width int) []string {
 						// A run summary and the prose that follows it are
 						// separate steps on the thread, with a pipe row
 						// between them.
-						lines = append(lines, u.mark(uiPipeBlank))
+						lines = append(lines, u.md().mark(uiPipeBlank))
 					}
-					lines = append(lines, u.markdown(uiBranch, uiPipe, b.Text, width)...)
-					lines = append(lines, u.mark(uiPipeBlank))
+					lines = append(lines, u.md().markdown(uiBranch, uiPipe, b.Text, width)...)
+					lines = append(lines, u.md().mark(uiPipeBlank))
 				case "toolCall":
 					pending = append(pending, b)
 				}
@@ -2035,16 +2018,16 @@ func (u *uiState) transcriptLines(width int) []string {
 						continue
 					}
 					if flush() {
-						lines = append(lines, u.mark(uiPipeBlank))
+						lines = append(lines, u.md().mark(uiPipeBlank))
 					}
 					lines = append(lines, u.thinkingLines(b.Text, width)...)
-					lines = append(lines, u.mark(uiPipeBlank))
+					lines = append(lines, u.md().mark(uiPipeBlank))
 				} else if b.Kind == "text" && strings.TrimSpace(b.Text) != "" {
 					if flush() {
-						lines = append(lines, u.mark(uiPipeBlank))
+						lines = append(lines, u.md().mark(uiPipeBlank))
 					}
-					lines = append(lines, u.markdown(uiBranch, uiPipe, b.Text, width)...)
-					lines = append(lines, u.mark(uiPipeBlank))
+					lines = append(lines, u.md().markdown(uiBranch, uiPipe, b.Text, width)...)
+					lines = append(lines, u.md().mark(uiPipeBlank))
 				} else if b.Kind == "toolCall" {
 					pending = append(pending, b)
 				}
@@ -2055,7 +2038,7 @@ func (u *uiState) transcriptLines(width int) []string {
 			// The receipt closes the turn off the thread, not off the last
 			// branch: a turn that ends in a tool summary gets the same blank
 			// pipe a text reply already left behind.
-			blank := u.mark(uiPipeBlank)
+			blank := u.md().mark(uiPipeBlank)
 			if len(lines) == 0 || lines[len(lines)-1] != blank {
 				lines = append(lines, blank)
 			}
@@ -2064,7 +2047,7 @@ func (u *uiState) transcriptLines(width int) []string {
 				took = "Worked for " + formatTook(t.Took)
 			}
 			line := u.theme.Fg("success", "✓") + " " + u.theme.Fg("dim", took)
-			lines = append(lines, u.wrap(uiClose, uiIndent, line, width, false)...)
+			lines = append(lines, u.md().wrap(uiClose, uiIndent, line, width, false)...)
 			lines = append(lines, "")
 		}
 	}
@@ -2087,11 +2070,11 @@ func (u *uiState) noteLines(text string, width int) []string {
 	if match := editedTranscriptRe.FindStringSubmatch(text); match != nil {
 		detail := strings.ReplaceAll(match[1], " -> ", " → ")
 		line := " ◆ " + u.theme.Bold("The model edited its own context") + u.theme.Fg("dim", " · "+detail)
-		return u.wrap("", "", line, width, false)
+		return u.md().wrap("", "", line, width, false)
 	}
 	// Other harness notes (a transcript that could not be parsed, an image
 	// that could not be read) say what happened, without claiming an edit.
-	return u.wrap(" ◆ ", "   ", u.theme.Fg("dim", text), width, false)
+	return u.md().wrap(" ◆ ", "   ", u.theme.Fg("dim", text), width, false)
 }
 
 // systemReminderRe matches a message the harness injects between turns, such
@@ -2112,15 +2095,15 @@ func systemReminderText(text string) (string, bool) {
 // your own message.
 func (u *uiState) systemReminderLines(text string, width int) []string {
 	out := []string{
-		u.mark(uiPipeBlank),
-		u.mark(uiPipe) + u.theme.Fg("warning", "◇ system reminder"),
+		u.md().mark(uiPipeBlank),
+		u.md().mark(uiPipe) + u.theme.Fg("warning", "◇ system reminder"),
 	}
 	for _, line := range strings.Split(strings.TrimRight(cleanText(text), "\n"), "\n") {
 		if strings.TrimSpace(line) == "" {
-			out = append(out, u.mark(uiPipeBlank))
+			out = append(out, u.md().mark(uiPipeBlank))
 			continue
 		}
-		out = append(out, u.wrap(uiPipe, uiPipe, u.theme.Fg("dim", line), width, false)...)
+		out = append(out, u.md().wrap(uiPipe, uiPipe, u.theme.Fg("dim", line), width, false)...)
 	}
 	return out
 }
@@ -2137,13 +2120,13 @@ func (u *uiState) userLines(text string, width int) []string {
 	if u.detail == detailFolded {
 		raw = cutPrompt(raw)
 	}
-	rendered := u.markdownBlock(uiUserMark, uiUserRest, strings.Join(raw, "\n"), width, u.theme.Bold)
+	rendered := u.md().markdownBlock(uiUserMark, uiUserRest, strings.Join(raw, "\n"), width, u.theme.Bold)
 	out := make([]string, 0, len(rendered))
 	for _, row := range rendered {
 		out = append(out, u.theme.Bg("userMessageBg", padVisible(row, width)))
 	}
 	if len(out) == 0 {
-		out = append(out, u.theme.Bg("userMessageBg", padVisible(u.mark(uiUserMark), width)))
+		out = append(out, u.theme.Bg("userMessageBg", padVisible(u.md().mark(uiUserMark), width)))
 	}
 	return out
 }
@@ -2187,164 +2170,6 @@ func formatTook(took time.Duration) string {
 	default:
 		return fmt.Sprintf("%dh %02dm", seconds/3600, seconds%3600/60)
 	}
-}
-
-// isCommandTool reports whether a call is drawn as a command on the thread:
-// bash's shell command, and codemode, which runs tools from a script and is
-// shown the same way.
-func isCommandTool(name string) bool {
-	return name == "bash" || name == "codemode"
-}
-
-// scriptFailed reports whether a codemode result says the script did not
-// finish, whether or not PiG marked the tool result as an error.
-func scriptFailed(result string) bool {
-	return strings.HasPrefix(strings.TrimSpace(cleanText(result)), "Script failed")
-}
-
-// promptGlyph is the prompt a command line carries: Nerd Font's magnifier for
-// a search, its document for a file read, its folder for a directory listing,
-// its console for any other shell command, and its code square for a codemode
-// script, whose first line stands in for the whole script. A git command gets
-// its own mark for the subcommand: diff, commit, branch and merge each have
-// one, and every other git subcommand falls back to the plain git mark. The
-// GitHub CLI gets the GitHub mark. The glyph follows the same classification
-// the run summary uses, so a search reads as a search in both places, and git
-// grep keeps the magnifier. Two spaces keep the command off the glyph's edge.
-func promptGlyph(name, command string) string {
-	if name == "codemode" {
-		return "  "
-	}
-	if first, _ := commandHead(command); first == "gh" {
-		return "  "
-	}
-	if glyph, ok := gitGlyph(command); ok {
-		return glyph
-	}
-	switch commandKind(command) {
-	case "search":
-		return "󰍉  "
-	case "read":
-		return "󰈙  "
-	case "list":
-		return "  "
-	default:
-		return "󰆍  "
-	}
-}
-
-// gitGlyph is the prompt a git command line carries. git grep is a search, not
-// a git operation, so it falls through to commandKind's magnifier. A command
-// with no subcommand, or one whose subcommand this does not know, gets the
-// plain git mark.
-func gitGlyph(command string) (string, bool) {
-	if first, _ := commandHead(command); first != "git" {
-		return "", false
-	}
-	sub := gitSubcommand(command)
-	switch sub {
-	case "diff":
-		return "  ", true
-	case "commit":
-		return "  ", true
-	case "branch":
-		return "  ", true
-	case "merge":
-		return "  ", true
-	case "grep":
-		return "", false
-	default:
-		return "  ", true
-	}
-}
-
-// commandLanguage names the language a command line is written in: shell for
-// bash, JavaScript for a codemode script.
-func commandLanguage(name string) string {
-	if name == "codemode" {
-		return "javascript"
-	}
-	return "bash"
-}
-
-// bashParts split a bash result into its output, whether it succeeded, and
-// the status FreeHand puts at the right of the call ("2.0s", "exit 1 · 2.0s").
-func bashParts(result string) (body string, ok bool, status string) {
-	result = strings.TrimRight(result, "\n")
-	tail := result
-	if i := strings.LastIndex(result, "\n"); i >= 0 {
-		if candidate := result[i+1:]; strings.HasPrefix(strings.TrimSpace(candidate), "[") {
-			body, tail = result[:i], candidate
-		}
-	}
-	if !strings.HasPrefix(strings.TrimSpace(tail), "[") {
-		return result, false, ""
-	}
-	fields := strings.Split(strings.Trim(strings.TrimSpace(tail), "[]"), ", ")
-	if len(fields) == 0 {
-		return body, false, ""
-	}
-	ok = fields[0] == "exit 0"
-	if ok {
-		fields = fields[1:]
-	}
-	return body, ok, strings.Join(fields, " · ")
-}
-
-// codemodeParts split a codemode result into its output, whether the script
-// completed, and the status at the right of the call ("0.1s", "failed · 0.1s").
-// The result opens with "Script completed" or "Script failed", a wall time,
-// then the output after "Output:". A script that fails keeps the partial
-// output and its "Script error:" tail, which is what the thread shows.
-func codemodeParts(result string) (body string, ok bool, status string) {
-	lines := strings.Split(strings.TrimRight(cleanText(result), "\n"), "\n")
-	head := strings.TrimSpace(lines[0])
-	if !strings.HasPrefix(head, "Script completed") && !strings.HasPrefix(head, "Script failed") {
-		return strings.TrimRight(cleanText(result), "\n"), false, ""
-	}
-	ok = strings.HasPrefix(head, "Script completed")
-	wall := ""
-	start := 1
-	for start < len(lines) {
-		trimmed := strings.TrimSpace(lines[start])
-		fields := strings.Fields(trimmed)
-		if len(fields) == 4 && fields[0] == "Wall" && fields[1] == "time" && fields[3] == "seconds" {
-			wall = fields[2] + "s"
-			start++
-			continue
-		}
-		if trimmed == "Output:" {
-			start++
-		}
-		break
-	}
-	body = strings.TrimLeft(strings.TrimRight(strings.Join(lines[start:], "\n"), "\n"), "\n")
-	status = wall
-	if !ok {
-		status = "failed"
-		if wall != "" {
-			status += " · " + wall
-		}
-	}
-	return body, ok, status
-}
-
-// commandStatusParts split a bash or codemode status into how long the
-// command ran and how it ended: "2.0s", "exit 1 · 2.0s", "failed · 0.1s" or
-// "killed after 120s timeout". A field that is only a duration is the former;
-// every other field is the latter.
-func commandStatusParts(status string) (took, ending string) {
-	for _, part := range strings.Split(status, " · ") {
-		if part == "" {
-			continue
-		}
-		if durationStatus.MatchString(part) {
-			took = part
-			continue
-		}
-		ending = strings.TrimPrefix(part, "exit ")
-	}
-	return took, ending
 }
 
 // responseLanguage names the language of what a command returned, when it has
@@ -2417,7 +2242,7 @@ func (u *uiState) outputLines(lines []string, lang, lead string, width int) []st
 		if lang == "" {
 			line = u.theme.Fg("dim", cleanText(line))
 		}
-		out = append(out, u.mark(lead)+truncateLine(line, room))
+		out = append(out, u.md().mark(lead)+truncateLine(line, room))
 	}
 	return out
 }
@@ -2483,10 +2308,13 @@ func (u *uiState) summaryLine(pending []uiBlock, width int) []string {
 			others = append(others, call)
 		}
 		st := u.tools[call.ID]
+		if st.Name == "" {
+			st.Name = call.Name
+		}
 		if !st.Done {
 			active = true
 		}
-		if isCommandTool(call.Name) && (st.Error || scriptFailed(st.Result)) {
+		if isCommandTool(call.Name) && st.failed() {
 			failed = append(failed, call)
 		}
 	}
@@ -2502,7 +2330,7 @@ func (u *uiState) summaryLine(pending []uiBlock, width int) []string {
 		if len(failed) > 0 && u.detail == detailFolded {
 			styled += u.theme.Fg("error", " · "+itoa(len(failed))+" failed")
 		}
-		out = append(out, u.wrapStyled(uiBranch, u.theme.Fg("borderMuted", uiPipe), styled, width)...)
+		out = append(out, u.md().wrapStyled(uiBranch, u.theme.Fg("borderMuted", uiPipe), styled, width)...)
 	}
 	for _, call := range others {
 		out = append(out, u.otherToolDetail(call, width)...)
@@ -2531,7 +2359,7 @@ func (u *uiState) summaryLine(pending []uiBlock, width int) []string {
 		} else {
 			more += " (ctrl+o)"
 		}
-		out = append(out, u.mark(uiIndent)+u.theme.Fg("dim", more))
+		out = append(out, u.md().mark(uiIndent)+u.theme.Fg("dim", more))
 	}
 	return out
 }
@@ -2546,7 +2374,7 @@ func (u *uiState) otherToolDetail(call uiBlock, width int) []string {
 	if shown == "" || shown == "null" {
 		shown = "{}"
 	}
-	head := u.mark(uiBranch) + u.theme.Bold(call.Name) + "(" +
+	head := u.md().mark(uiBranch) + u.theme.Bold(call.Name) + "(" +
 		u.theme.Fg("dim", truncateLine(shown, max(12, width-sdktui.VisibleWidth(uiBranch)-len(call.Name)-4))) + ")"
 	if st.Error {
 		head += u.theme.Fg("error", " failed")
@@ -2568,7 +2396,7 @@ func (u *uiState) otherToolDetail(call uiBlock, width int) []string {
 			if lang == "" {
 				line = u.theme.Fg("dim", line)
 			}
-			out = append(out, u.mark(uiIndent)+truncateLine(line, width-sdktui.VisibleWidth(uiIndent)))
+			out = append(out, u.md().mark(uiIndent)+truncateLine(line, width-sdktui.VisibleWidth(uiIndent)))
 		}
 	}
 	return out
@@ -2581,26 +2409,22 @@ func (u *uiState) otherToolDetail(call uiBlock, width int) []string {
 // output mode adds the response.
 func (u *uiState) commandDetail(call uiBlock, failed bool, mode uiDetail, width int) []string {
 	st := u.tools[call.ID]
-	command := st.Command
-	if command == "" {
+	if st.Name == "" {
+		st.Name = call.Name
+	}
+	if st.Command == "" {
 		if call.Name == "codemode" {
-			command = stringValue(call.Args["code"])
+			st.Command = stringValue(call.Args["code"])
 		} else {
-			command = stringValue(call.Args["command"])
+			st.Command = stringValue(call.Args["command"])
 		}
 	}
+	command, _ := st.display(u.cwd)
 	command = cleanText(command)
-	cwd := st.Cwd
-	if call.Name == "bash" {
-		// The tool applies a leading cd as the invocation's directory. Draw
-		// the command it actually runs and name that directory in the
-		// metadata, where a cwd argument is already shown.
-		command, cwd = shownCommand(u.cwd, cwd, command)
-	}
 	lines := strings.Split(strings.TrimRight(command, "\n"), "\n")
 	// The command itself is code too: a shell command reads as bash, a script
 	// as JavaScript. The host colors it in the same palette as a code block.
-	styled := highlightCode(command, commandLanguage(call.Name), u.theme)
+	styled := highlightCode(command, commandLanguage(st.Name), u.theme)
 	if len(styled) != len(lines) {
 		styled = lines
 	}
@@ -2608,27 +2432,13 @@ func (u *uiState) commandDetail(call uiBlock, failed bool, mode uiDetail, width 
 	if len(lines) > 0 {
 		first = styled[0]
 	}
-	body, ok, status := "", false, ""
-	if call.Name == "codemode" {
-		body, ok, status = codemodeParts(st.Result)
-	} else {
-		body, ok, status = bashParts(st.Result)
-	}
-	// The status names how long the command ran and how it ended; the two
-	// draw apart, each behind its own glyph.
-	took, ending := "", ""
-	if st.Done {
-		took, ending = commandStatusParts(status)
-	}
-	if took == "" && st.Duration > 0 {
-		took = formatTook(st.Duration)
-	}
+	body, _, _ := st.parts()
+	m := st.meta(u.cwd)
+	failed = failed || m.Failed
 	// FreeHand marks how a failed command ended in the error color, a running
 	// one in the accent, and a successful one dim.
-	statusRole := "dim"
-	if !st.Done {
-		statusRole = "accent"
-	} else if failed || st.Error || !ok {
+	statusRole := m.StatusRole
+	if failed {
 		statusRole = "error"
 	}
 	lead := uiPipe + "  "
@@ -2636,7 +2446,7 @@ func (u *uiState) commandDetail(call uiBlock, failed bool, mode uiDetail, width 
 		lead = uiIndent
 	}
 	out := make([]string, 0, 8)
-	head := u.mark(lead) + u.theme.Fg("accent", promptGlyph(call.Name, command)) + first
+	head := u.md().mark(lead) + u.theme.Fg("accent", promptGlyph(st.Name, command)) + first
 	// The count, duration, timeout, closing status and cwd are not in the
 	// command line. They stay on it while the whole row fits, and otherwise
 	// hang underneath on a row of their own, where wrapping keeps them visible.
@@ -2649,19 +2459,19 @@ func (u *uiState) commandDetail(call uiBlock, failed bool, mode uiDetail, width 
 	if showCount {
 		meta = append(meta, u.theme.Fg("dim", fmt.Sprintf("+%d line%s", len(lines)-1, plural(len(lines)-1))))
 	}
-	if took != "" {
-		meta = append(meta, u.theme.Fg("dim", uiTimerGlyph+" "+took))
+	if m.Took != "" {
+		meta = append(meta, u.theme.Fg("dim", uiTimerGlyph+" "+m.Took))
 	}
-	if st.HasTimeout {
-		meta = append(meta, u.theme.Fg("dim", uiTimeoutGlyph+" "+formatTook(time.Duration(st.Timeout*float64(time.Second)))))
+	if m.Timeout != "" {
+		meta = append(meta, u.theme.Fg("dim", uiTimeoutGlyph+" "+m.Timeout))
 	}
 	if !st.Done {
 		meta = append(meta, u.theme.Fg("accent", "running"))
-	} else if ending != "" {
-		meta = append(meta, u.theme.Fg(statusRole, uiExitGlyph+"  "+ending))
+	} else if m.Ending != "" {
+		meta = append(meta, u.theme.Fg(statusRole, uiExitGlyph+"  "+m.Ending))
 	}
-	if where := shownCwd(u.cwd, cwd); where != "" {
-		meta = append(meta, u.theme.Fg("dim", uiCwdGlyph+"  "+where))
+	if m.Cwd != "" {
+		meta = append(meta, u.theme.Fg("dim", uiCwdGlyph+"  "+m.Cwd))
 	}
 	metaText := strings.Join(meta, u.theme.Fg("dim", " · "))
 	tailSep := " · "
@@ -2681,11 +2491,11 @@ func (u *uiState) commandDetail(call uiBlock, failed bool, mode uiDetail, width 
 		if !rest || line == "" {
 			break
 		}
-		out = append(out, u.mark(lead+"  ")+truncateLine(styled[i+1], width-sdktui.VisibleWidth(lead)-2))
+		out = append(out, u.md().mark(lead+"  ")+truncateLine(styled[i+1], width-sdktui.VisibleWidth(lead)-2))
 	}
 	if metaText != "" {
-		indent := u.mark(lead + "   ")
-		out = append(out, u.wrapStyled(indent, indent, metaText, width)...)
+		indent := u.md().mark(lead + "   ")
+		out = append(out, u.md().wrapStyled(indent, indent, metaText, width)...)
 	}
 	if failed || mode == detailOutput {
 		var all []string
@@ -2717,879 +2527,6 @@ func (u *uiState) commandDetail(call uiBlock, failed bool, mode uiDetail, width 
 		out = append(out, u.outputLines(all, lang, lead, width)...)
 	}
 	return out
-}
-
-// shownCommand is the bash command and working directory the thread draws. The
-// tool treats a leading "cd DIR &&" or "cd DIR;" as the invocation's directory,
-// so the thread shows the rest of the command and lets shownCwd name the
-// directory beside it instead of echoing a cd that bash will not run. Like
-// shownCwd it is called once per command on every frame, so it compares paths
-// and does not stat them.
-func shownCommand(session, requested, command string) (string, string) {
-	target, rest, ok := splitCdPrefix(command)
-	if !ok {
-		return command, requested
-	}
-	base, err := cwdPath(session, requested)
-	if err != nil {
-		return command, requested
-	}
-	directory, err := cwdPath(base, target)
-	if err != nil {
-		return command, requested
-	}
-	return rest, directory
-}
-
-// shownCwd names a tool call's cwd for the thread: the session directory is
-// implicit and empty, a directory under it reads relative to it, and anything
-// else stays as the model wrote it. It is called once per command on every
-// frame, so it compares paths and does not stat them.
-func shownCwd(session, dir string) string {
-	if dir == "" || session == "" {
-		return dir
-	}
-	resolved := dir
-	if !filepath.IsAbs(resolved) {
-		resolved = filepath.Join(session, resolved)
-	}
-	resolved = filepath.Clean(resolved)
-	if resolved == filepath.Clean(session) {
-		return ""
-	}
-	if rel, err := filepath.Rel(session, resolved); err == nil &&
-		rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return rel
-	}
-	return dir
-}
-
-func plural(n int) string {
-	if n == 1 {
-		return ""
-	}
-	return "s"
-}
-
-var (
-	uiKinds = []struct{ kind, doing, did, one, many string }{
-		{"search", "Searching for", "Searched for", "pattern", "patterns"},
-		{"read", "Reading", "Read", "file", "files"},
-		{"list", "Listing", "Listed", "directory", "directories"},
-		{"run", "Running", "Ran", "shell command", "shell commands"},
-		{"script", "Running", "Ran", "script", "scripts"},
-	}
-	writePattern = regexp.MustCompile(`(?m)(?:^|\s)(?:>>?|tee\b|sed\s+(?:-\w+\s+)*-i)|\s-(?:delete|exec)\b`)
-	// commandSplit breaks a shell line at its operators. It is a package
-	// variable, not a MustCompile in commandKind: the folded run summary calls
-	// commandKind once per command on every frame, and compiling there cost
-	// more than the classification itself.
-	commandSplit = regexp.MustCompile(`\s*(?:&&|\|\||;|\||\n)\s*`)
-)
-
-// commandHead names the first command in a shell line, skipping the directory
-// changes and environment assignments that only set up the commands after
-// them. The second word is empty when the command has no argument.
-func commandHead(command string) (first, second string) {
-	for _, seg := range commandSplit.Split(strings.TrimSpace(command), -1) {
-		words := strings.Fields(seg)
-		if len(words) == 0 {
-			continue
-		}
-		switch words[0] {
-		case "cd", "export", "set", "source", ".", "pushd", "popd":
-			continue
-		}
-		if len(words) >= 2 {
-			return words[0], words[1]
-		}
-		return words[0], ""
-	}
-	return "", ""
-}
-
-// gitSubcommand names the git subcommand in a shell line, skipping git's
-// global options and the arguments they take. It is empty when the line is not
-// a git command or carries no subcommand.
-func gitSubcommand(command string) string {
-	first, _ := commandHead(command)
-	if first != "git" {
-		return ""
-	}
-	for _, seg := range commandSplit.Split(strings.TrimSpace(command), -1) {
-		words := strings.Fields(seg)
-		if len(words) == 0 || words[0] != "git" {
-			continue
-		}
-		for i := 1; i < len(words); i++ {
-			word := words[i]
-			if strings.HasPrefix(word, "-") {
-				switch word {
-				case "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env":
-					i++
-				}
-				continue
-			}
-			return word
-		}
-		return ""
-	}
-	return ""
-}
-
-func commandKind(command string) string {
-	if writePattern.MatchString(command) {
-		return "run"
-	}
-	first, second := commandHead(command)
-	if first == "git" && second == "grep" {
-		first = "git grep"
-	}
-	switch first {
-	case "grep", "rg", "ag", "ack", "find", "fd", "git grep":
-		return "search"
-	case "cat", "head", "tail", "less", "more", "nl", "wc", "bat":
-		return "read"
-	case "ls", "tree", "du", "exa", "eza":
-		return "list"
-	default:
-		return "run"
-	}
-}
-
-func summaryText(commands []string, active bool) string {
-	return summaryTextWithTools(commands, 0, 0, active)
-}
-
-// summaryTextWithTools names a folded run: the shell commands sorted into
-// FreeHand's kinds, the codemode scripts that ran beside them, and the other
-// tools used in the same breath.
-func summaryTextWithTools(commands []string, scripts, other int, active bool) string {
-	counts := map[string]int{}
-	for _, command := range commands {
-		counts[commandKind(command)]++
-	}
-	counts["script"] += scripts
-	var parts []string
-	for i, k := range uiKinds {
-		n := counts[k.kind]
-		if n == 0 {
-			continue
-		}
-		verb := k.did
-		if active {
-			verb = k.doing
-		}
-		if i > 0 && len(parts) > 0 {
-			verb = strings.ToLower(verb[:1]) + verb[1:]
-		}
-		word := k.one
-		if n != 1 {
-			word = k.many
-		}
-		parts = append(parts, verb+" "+itoa(n)+" "+word)
-	}
-	if other > 0 {
-		verb := "Used"
-		if active {
-			verb = "Using"
-		}
-		if len(parts) > 0 {
-			verb = strings.ToLower(verb[:1]) + verb[1:]
-		}
-		word := "tool"
-		if other != 1 {
-			word = "tools"
-		}
-		parts = append(parts, verb+" "+itoa(other)+" "+word)
-	}
-	text := strings.Join(parts, ", ")
-	if active {
-		text += "…"
-	}
-	return text
-}
-
-func itoa(n int) string { return strconv.Itoa(n) }
-
-// mark paints a structural glyph: the thread recedes into the theme's border
-// tone, while the prompt arrow keeps the accent. Trailing spaces stay
-// unpainted so the frame is free of useless escapes.
-func (u *uiState) mark(glyph string) string {
-	trimmed := strings.TrimRight(glyph, " ")
-	if strings.TrimSpace(trimmed) == "" {
-		return glyph
-	}
-	role := "borderMuted"
-	if glyph == uiUserMark {
-		role = "accent"
-	}
-	return u.theme.Fg(role, trimmed) + glyph[len(trimmed):]
-}
-
-func (u *uiState) markdown(first, rest, text string, width int) []string {
-	return u.markdownBlock(first, rest, text, width, nil)
-}
-
-// cleanText removes terminal control sequences from model or command text, as
-// FreeHand's clean() does: written raw they act on the terminal (clear it, move
-// the cursor, set the clipboard) instead of being read. Newlines and tabs stay.
-var ansiControl = regexp.MustCompile("\x1b\\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\\][^\x07\x1b]*(?:\x07|\x1b\\\\)|\x1b[()][A-Z0-9]|[\x00-\x08\x0b-\x1f\x7f]")
-
-func cleanText(text string) string {
-	return ansiControl.ReplaceAllString(text, "")
-}
-
-// wrap lays out one logical block under a first-line mark and a continuation
-// mark, wrapping at width while accounting for the marks.
-func (u *uiState) wrap(first, rest, text string, width int, dim bool) []string {
-	if dim {
-		text = u.theme.Fg("dim", text)
-	}
-	return u.wrapStyled(first, rest, text, width)
-}
-
-// wrapStyled is wrap for text that already carries ANSI styles. The existing
-// wrapper counts cells and never cuts an escape sequence.
-func (u *uiState) wrapStyled(first, rest, text string, width int) []string {
-	firstW := sdktui.VisibleWidth(first)
-	restW := sdktui.VisibleWidth(rest)
-	avail := max(10, width-max(firstW, restW))
-	raw := strings.Split(strings.TrimRight(strings.ReplaceAll(text, "\r\n", "\n"), "\n"), "\n")
-	out := make([]string, 0, len(raw))
-	for i, line := range raw {
-		mark := rest
-		if i == 0 {
-			mark = first
-		}
-		if strings.TrimSpace(stripANSI(line)) == "" {
-			out = append(out, u.mark(mark))
-			continue
-		}
-		segments := sdktui.WrapTextWithAnsi(line, avail)
-		if len(segments) == 0 {
-			segments = []string{""}
-		}
-		for j, segment := range segments {
-			prefix := rest
-			if i == 0 && j == 0 {
-				prefix = first
-			}
-			out = append(out, u.mark(prefix)+segment)
-		}
-	}
-	if len(out) == 0 {
-		out = append(out, u.mark(rest))
-	}
-	return out
-}
-
-func stripANSI(text string) string {
-	return ansiControl.ReplaceAllString(text, "")
-}
-
-// fenceAt reads a fenced-code delimiter: three or more backticks or tildes,
-// with the info string's first word as the language.
-func fenceAt(line string) (marker, lang string, ok bool) {
-	trimmed := strings.TrimLeft(line, " \t")
-	if len(trimmed) < 3 || (trimmed[0] != '`' && trimmed[0] != '~') {
-		return "", "", false
-	}
-	ch := trimmed[0]
-	n := 0
-	for n < len(trimmed) && trimmed[n] == ch {
-		n++
-	}
-	if n < 3 {
-		return "", "", false
-	}
-	if fields := strings.Fields(strings.TrimSpace(trimmed[n:])); len(fields) > 0 {
-		lang = fields[0]
-	}
-	return trimmed[:n], lang, true
-}
-
-// codeCache keeps highlighted blocks across renders; the transcript is
-// rebuilt on every activity tick, and a host highlight round trip per block
-// per tick would be wasteful. The host loads a language's grammar in the
-// background, so a block first seen before its language is ready comes back
-// in the plain code color: keep retrying those on a timer until it does. A
-// theme change clears everything.
-var codeCache = struct {
-	sync.Mutex
-	lines  map[string][]string
-	misses map[string]int
-	wake   func()
-	waking bool
-}{lines: map[string][]string{}, misses: map[string]int{}}
-
-// highlightCode asks the host for highlight.js lines in the active theme.
-// A language the host is still loading comes back in the mdCodeBlock color;
-// retry it after a pause until the grammar is there, or five times for one it
-// truly does not know (five seconds).
-func highlightCode(code, lang string, theme sdk.UITheme) []string {
-	key := lang + "\x00" + code
-	codeCache.Lock()
-	if lines, ok := codeCache.lines[key]; ok {
-		codeCache.Unlock()
-		return lines
-	}
-	misses := codeCache.misses[key]
-	codeCache.Unlock()
-
-	lines := sdk.HighlightCode(code, lang)
-	plain := lang != "" && isPlainCode(lines, code, theme)
-	codeCache.Lock()
-	if !plain || misses+1 >= 10 {
-		if len(codeCache.lines) >= 256 {
-			codeCache.lines = map[string][]string{}
-		}
-		codeCache.lines[key] = lines
-		delete(codeCache.misses, key)
-	} else {
-		codeCache.misses[key] = misses + 1
-		scheduleHighlightWakeLocked()
-	}
-	codeCache.Unlock()
-	return lines
-}
-
-// isPlainCode reports whether the host returned the fallback: every line in
-// the mdCodeBlock color, before the language's grammar loaded.
-func isPlainCode(lines []string, code string, theme sdk.UITheme) bool {
-	plain := strings.Split(code, "\n")
-	if len(lines) != len(plain) {
-		return false
-	}
-	for i := range lines {
-		if lines[i] != theme.Fg("mdCodeBlock", plain[i]) {
-			return false
-		}
-	}
-	return true
-}
-
-// setHighlightWake points retries at the overlay's redraw; startUI installs it.
-func setHighlightWake(wake func()) {
-	codeCache.Lock()
-	codeCache.wake = wake
-	codeCache.Unlock()
-}
-
-// scheduleHighlightWakeLocked redraws once after the language-load pause, so
-// the next render can try the grammar again. One wake covers every block.
-func scheduleHighlightWakeLocked() {
-	if codeCache.waking || codeCache.wake == nil {
-		return
-	}
-	codeCache.waking = true
-	time.AfterFunc(uiHighlightRetry, func() {
-		codeCache.Lock()
-		codeCache.waking = false
-		wake := codeCache.wake
-		codeCache.Unlock()
-		if wake != nil {
-			wake()
-		}
-	})
-}
-
-func clearHighlightCache() {
-	codeCache.Lock()
-	codeCache.lines = map[string][]string{}
-	codeCache.misses = map[string]int{}
-	codeCache.Unlock()
-}
-
-// markdownBlock renders the Markdown subset FreeHand's terminal thread uses:
-// headings without their #s, fenced code, lists, quotes and rules. Inline
-// bold, italic, code, strikethrough and links are styled, and all text is
-// cleaned before it is written. prose, when set, draws the plain text of a
-// paragraph, list item or quote: a shaded user message passes Bold so its band
-// keeps its weight, and the model's reply passes nil.
-func (u *uiState) markdownBlock(first, rest, text string, width int, prose func(string) string) []string {
-	text = cleanText(text)
-	if prose == nil {
-		prose = func(styled string) string { return styled }
-	}
-	raw := strings.Split(strings.TrimRight(strings.ReplaceAll(text, "\r\n", "\n"), "\n"), "\n")
-	out := make([]string, 0, len(raw))
-	started := false
-	// emit draws one row under its line's nesting indent. hang is where wrapped
-	// text continues: past a list marker, or nowhere. The indent travels in the
-	// marks, so a wrapped row keeps the nested column.
-	emit := func(line, body string, hang int) {
-		pad := nestIndent(line, width)
-		head := rest
-		if !started {
-			head = first
-			started = true
-		}
-		out = append(out, u.wrapStyled(head+pad, rest+pad+strings.Repeat(" ", hang), body, width)...)
-	}
-	for i := 0; i < len(raw); i++ {
-		line := raw[i]
-		trimmed := strings.TrimSpace(line)
-		if marker, lang, ok := fenceAt(line); ok {
-			start := i + 1
-			i = start
-			for ; i < len(raw); i++ {
-				if strings.HasPrefix(strings.TrimSpace(raw[i]), marker) {
-					break
-				}
-			}
-			code := strings.Join(raw[start:i], "\n")
-			if code != "" {
-				for _, highlighted := range highlightCode(code, lang, u.theme) {
-					emit(line, highlighted, 0)
-				}
-			}
-			continue
-		}
-		if i+1 < len(raw) && isTableRow(line) && isTableSeparator(raw[i+1]) {
-			tableStart := i
-			header := splitTableRow(line)
-			aligns := tableAlignments(raw[i+1])
-			rows := [][]string{}
-			i += 2
-			for ; i < len(raw) && isTableRow(raw[i]); i++ {
-				rows = append(rows, splitTableRow(raw[i]))
-			}
-			i--
-			pad := nestIndent(line, width)
-			mark := rest
-			if !started {
-				mark = first
-				started = true
-			}
-			table := u.markdownTable(mark+pad, rest+pad, header, aligns, rows, width)
-			if len(table) == 0 {
-				// Too narrow for borders: keep the rows rather than dropping them.
-				for _, rawLine := range raw[tableStart : i+1] {
-					out = append(out, u.wrapStyled(mark+pad, rest+pad, u.inline(rawLine), width)...)
-				}
-			} else {
-				out = append(out, table...)
-			}
-			continue
-		}
-		body := line
-		hang := 0
-		switch {
-		case trimmed == "":
-			if started {
-				out = append(out, u.mark(rest))
-			}
-			continue
-		case headingLevel(trimmed) > 0:
-			level := headingLevel(trimmed)
-			body = strings.TrimSpace(trimmed[level:])
-			body = u.inline(body)
-			body = u.theme.Fg("mdHeading", body)
-			// As PiG draws them: an H1 is underlined and bold, every deeper
-			// heading only bold, all of it in the mdHeading colour.
-			if level == 1 {
-				body = u.theme.Underline(u.theme.Bold(body))
-			} else {
-				body = u.theme.Bold(body)
-			}
-		case isRule(trimmed):
-			body = u.theme.Fg("mdHr", "---")
-		case isBullet(trimmed):
-			hang = len("- ")
-			body = u.theme.Fg("mdListBullet", "- ") + prose(u.inline(trimmed[2:]))
-		case isNumbered(trimmed):
-			n, item := splitNumbered(trimmed)
-			hang = len(n) + len(". ")
-			body = u.theme.Fg("mdListBullet", n+". ") + prose(u.inline(item))
-		case strings.HasPrefix(trimmed, ">"):
-			quote := strings.TrimSpace(strings.TrimPrefix(trimmed, ">"))
-			body = u.theme.Fg("mdQuoteBorder", "│ ") + u.theme.Fg("mdQuote", prose(u.inline(quote)))
-		default:
-			body = prose(u.inline(line))
-		}
-		emit(line, body, hang)
-	}
-	if len(out) == 0 {
-		out = append(out, u.mark(rest))
-	}
-	return out
-}
-
-// isTableRow reports whether line can be a Markdown table row: it has the
-// outer or inner pipe separators a row needs. A lone pipe in prose is not a
-// table; markdownTable is only entered when the next line is a separator row.
-func isTableRow(line string) bool {
-	trimmed := strings.TrimSpace(line)
-	if trimmed == "" || !strings.Contains(trimmed, "|") {
-		return false
-	}
-	return len(splitTableRow(trimmed)) > 1
-}
-
-// isTableSeparator reports whether line is the |---|:---:|---:| row under a
-// Markdown table header.
-func isTableSeparator(line string) bool {
-	cells := splitTableRow(line)
-	if len(cells) == 0 {
-		return false
-	}
-	for _, cell := range cells {
-		cell = strings.TrimSpace(cell)
-		cell = strings.TrimPrefix(cell, ":")
-		cell = strings.TrimSuffix(cell, ":")
-		if cell == "" {
-			return false
-		}
-		for _, r := range cell {
-			if r != '-' && r != '=' {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-// splitTableRow splits a pipe row into trimmed cells. A backslash escapes a
-// literal pipe inside a cell.
-func splitTableRow(line string) []string {
-	line = strings.TrimSpace(line)
-	line = strings.TrimPrefix(line, "|")
-	line = strings.TrimSuffix(line, "|")
-	var cells []string
-	var cell strings.Builder
-	for i := 0; i < len(line); i++ {
-		if line[i] == '\\' && i+1 < len(line) && line[i+1] == '|' {
-			cell.WriteByte('|')
-			i++
-			continue
-		}
-		if line[i] == '|' {
-			cells = append(cells, strings.TrimSpace(cell.String()))
-			cell.Reset()
-			continue
-		}
-		cell.WriteByte(line[i])
-	}
-	return append(cells, strings.TrimSpace(cell.String()))
-}
-
-// tableAlignments reads the column alignment from the separator row: :---:
-// centered, ---: right, anything else left.
-func tableAlignments(line string) []int {
-	cells := splitTableRow(line)
-	aligns := make([]int, len(cells))
-	for i, cell := range cells {
-		cell = strings.TrimSpace(cell)
-		left := strings.HasPrefix(cell, ":")
-		right := strings.HasSuffix(cell, ":")
-		switch {
-		case left && right:
-			aligns[i] = 0
-		case right:
-			aligns[i] = 1
-		default:
-			aligns[i] = -1
-		}
-	}
-	return aligns
-}
-
-// markdownTable draws a pipe table with FreeHand's thread marks. Columns are
-// sized to their widest cell, then the widest columns shrink until the table
-// fits the available width.
-func (u *uiState) markdownTable(first, rest string, header []string, aligns []int, rows [][]string, width int) []string {
-	cols := len(header)
-	for _, row := range rows {
-		if len(row) > cols {
-			cols = len(row)
-		}
-	}
-	if cols < 2 {
-		return nil
-	}
-	width -= max(sdktui.VisibleWidth(first), sdktui.VisibleWidth(rest))
-	overhead := 3*cols + 1
-	avail := width - overhead
-	if avail < cols {
-		return nil
-	}
-
-	render := func(cells []string) []string {
-		out := make([]string, cols)
-		for i := 0; i < cols; i++ {
-			if i < len(cells) {
-				out[i] = u.inline(cells[i])
-			}
-		}
-		return out
-	}
-	headerCells := render(header)
-	bodyCells := make([][]string, len(rows))
-	for i, row := range rows {
-		bodyCells[i] = render(row)
-	}
-
-	widths := make([]int, cols)
-	for i, cell := range headerCells {
-		widths[i] = sdktui.VisibleWidth(cell)
-	}
-	for _, row := range bodyCells {
-		for i, cell := range row {
-			if w := sdktui.VisibleWidth(cell); w > widths[i] {
-				widths[i] = w
-			}
-		}
-	}
-	total := 0
-	for _, w := range widths {
-		total += w
-	}
-	for total > avail {
-		widest := 0
-		for i := 1; i < cols; i++ {
-			if widths[i] > widths[widest] {
-				widest = i
-			}
-		}
-		if widths[widest] <= 1 {
-			break
-		}
-		widths[widest]--
-		total--
-	}
-	for i := range widths {
-		if widths[i] < 1 {
-			widths[i] = 1
-		}
-	}
-
-	pad := func(text string, width, align int) string {
-		gap := width - sdktui.VisibleWidth(text)
-		if gap < 0 {
-			text = truncateLine(text, width)
-			gap = 0
-		}
-		switch align {
-		case 0:
-			left := gap / 2
-			return strings.Repeat(" ", left) + text + strings.Repeat(" ", gap-left)
-		case 1:
-			return strings.Repeat(" ", gap) + text
-		default:
-			return text + strings.Repeat(" ", gap)
-		}
-	}
-	alignAt := func(i int) int {
-		if i < len(aligns) {
-			return aligns[i]
-		}
-		return -1
-	}
-	border := func(text string) string { return u.theme.Fg("mdCodeBlockBorder", text) }
-	line := func(cells []string, style func(string) string) string {
-		var b strings.Builder
-		b.WriteString(border("│ "))
-		for i := 0; i < cols; i++ {
-			text := ""
-			if i < len(cells) {
-				text = cells[i]
-			}
-			b.WriteString(style(pad(text, widths[i], alignAt(i))))
-			if i == cols-1 {
-				b.WriteString(border(" │"))
-			} else {
-				b.WriteString(border(" │ "))
-			}
-		}
-		return b.String()
-	}
-	edge := func(left, middle, right string) string {
-		var b strings.Builder
-		b.WriteString(border(left))
-		for i, w := range widths {
-			if i > 0 {
-				b.WriteString(border(middle))
-			}
-			b.WriteString(border(strings.Repeat("─", w+2)))
-		}
-		b.WriteString(border(right))
-		return b.String()
-	}
-
-	headerStyle := func(text string) string { return u.theme.Fg("mdHeading", text) }
-	bodyStyle := func(text string) string { return text }
-	out := []string{
-		u.mark(first) + edge("╭", "┬", "╮"),
-		u.mark(rest) + line(headerCells, headerStyle),
-		u.mark(rest) + edge("├", "┼", "┤"),
-	}
-	for _, row := range bodyCells {
-		out = append(out, u.mark(rest)+line(row, bodyStyle))
-	}
-	out = append(out, u.mark(rest)+edge("╰", "┴", "╯"))
-	return out
-}
-
-// headingLevel is the ATX heading level of a trimmed line, 0 when it is not a
-// heading. The hashes must be followed by a space or the end of the line, as
-// CommonMark and PiG's markdown require: a line that opens with a reference
-// like "#381's first merge attempt" is prose, not a heading, and must not be
-// restyled and stripped of its hash.
-func headingLevel(line string) int {
-	n := 0
-	for n < len(line) && line[n] == '#' {
-		n++
-	}
-	if n == 0 || n > 6 {
-		return 0
-	}
-	if n < len(line) && line[n] != ' ' && line[n] != '\t' {
-		return 0
-	}
-	return n
-}
-
-// The nesting a list can show: two leading columns of the source are one
-// level, drawn as four columns as PiG's list rendering sets them out, and the
-// indent stops before it would leave too little room for the text.
-const (
-	uiNestColumns = 4
-	uiNestLevels  = 4
-	uiNestFloor   = 16
-)
-
-// nestIndent is the drawn indent for a line: empty unless the source indents it,
-// because a nested item must stay readable in a narrow thread.
-func nestIndent(line string, width int) string {
-	level := min(leadingColumns(line)/2, uiNestLevels)
-	room := (width - sdktui.VisibleWidth(uiPipe) - uiNestFloor) / uiNestColumns
-	if level > room {
-		level = max(0, room)
-	}
-	return strings.Repeat(" ", level*uiNestColumns)
-}
-
-// leadingColumns counts the spaces and tabs a line starts with, a tab counting
-// as one nesting column.
-func leadingColumns(line string) int {
-	cols := 0
-	for _, r := range line {
-		switch r {
-		case ' ':
-			cols++
-		case '\t':
-			cols += uiNestColumns
-		default:
-			return cols
-		}
-	}
-	return cols
-}
-
-func isRule(line string) bool {
-	if len(line) < 3 {
-		return false
-	}
-	ch := line[0]
-	if ch != '-' && ch != '*' && ch != '_' {
-		return false
-	}
-	for i := 0; i < len(line); i++ {
-		if line[i] != ch {
-			return false
-		}
-	}
-	return true
-}
-
-func isBullet(line string) bool {
-	return len(line) >= 2 && (line[0] == '-' || line[0] == '*' || line[0] == '+') && line[1] == ' '
-}
-
-func isNumbered(line string) bool {
-	if line == "" || line[0] < '0' || line[0] > '9' {
-		return false
-	}
-	i := 0
-	for i < len(line) && line[i] >= '0' && line[i] <= '9' {
-		i++
-	}
-	return i+1 < len(line) && (line[i] == '.' || line[i] == ')') && line[i+1] == ' '
-}
-
-func splitNumbered(line string) (string, string) {
-	i := 0
-	for i < len(line) && line[i] >= '0' && line[i] <= '9' {
-		i++
-	}
-	return line[:i], strings.TrimSpace(line[i+1:])
-}
-
-// inline styles the Markdown a paragraph can carry: **bold**, *italic*,
-// `code`, ~~strike~~ and [text](url). Links are shown as text and address, as
-// FreeHand's terminal renderer does, instead of as an OSC 8 hyperlink.
-func (u *uiState) inline(text string) string {
-	var b strings.Builder
-	for i := 0; i < len(text); {
-		if text[i] == '\\' && i+1 < len(text) {
-			b.WriteByte(text[i+1])
-			i += 2
-			continue
-		}
-		if strings.HasPrefix(text[i:], "**") {
-			if end := strings.Index(text[i+2:], "**"); end >= 0 {
-				b.WriteString(u.theme.Bold(u.inline(text[i+2 : i+2+end])))
-				i += 2 + end + 2
-				continue
-			}
-		}
-		if strings.HasPrefix(text[i:], "~~") {
-			if end := strings.Index(text[i+2:], "~~"); end >= 0 {
-				b.WriteString(u.theme.Strikethrough(u.inline(text[i+2 : i+2+end])))
-				i += 2 + end + 2
-				continue
-			}
-		}
-		if text[i] == '`' {
-			if end := strings.IndexByte(text[i+1:], '`'); end >= 0 {
-				b.WriteString(u.theme.Fg("mdCode", text[i+1:i+1+end]))
-				i += 1 + end + 1
-				continue
-			}
-		}
-		if (text[i] == '*' || text[i] == '_') && (i == 0 || !isWordByte(text[i-1])) {
-			marker := text[i]
-			if end := strings.IndexByte(text[i+1:], marker); end > 0 {
-				b.WriteString(u.theme.Italic(u.inline(text[i+1 : i+1+end])))
-				i += 1 + end + 1
-				continue
-			}
-		}
-		if text[i] == '[' {
-			if close := strings.IndexByte(text[i:], ']'); close >= 0 {
-				rest := text[i+close:]
-				if strings.HasPrefix(rest, "](") {
-					if end := strings.IndexByte(rest, ')'); end >= 0 {
-						label, url := text[i+1:i+close], rest[2:end]
-						b.WriteString(u.theme.Underline(u.theme.Fg("mdLink", u.inline(label))))
-						b.WriteString(" (")
-						b.WriteString(u.theme.Fg("mdLinkUrl", url))
-						b.WriteString(")")
-						i += close + end + 1
-						continue
-					}
-				}
-			}
-		}
-		b.WriteByte(text[i])
-		i++
-	}
-	return b.String()
-}
-
-func isWordByte(b byte) bool {
-	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_'
 }
 
 func osReadFile(path string) ([]byte, error)     { return os.ReadFile(path) }

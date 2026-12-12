@@ -344,7 +344,9 @@ the theme, and the runtime prompt.
 | `extensions/freehand/transcript.go` | the editable JSONL transcript, message construction, repair |
 | `extensions/freehand/bash_tool.go` | FreeHand's `bash`: 120 s default, a `cwd` or leading `cd DIR &&` as the directory, detached-job hint, middle truncation |
 | `extensions/freehand/footer.go` | FreeHand's one-line footer: model and effort, busy hint, context bar, cost; the context figure matches the meter and carries `≈` after an edit estimate |
-| `extensions/freehand/ui.go` | the full-screen FreeHand UI: shaded messages, Markdown replies, folded shell runs with failure tails, a non-default working directory after each command's status, turn receipts and the live activity line; it leaves PiG's editor and footer in place and takes PageUp/PageDown, Ctrl+O and Ctrl+T |
+| `extensions/freehand/ui.go` | the full-screen FreeHand UI: shaded messages, folded shell runs with failure tails, a non-default working directory after each command's status, turn receipts and the live activity line; it leaves PiG's editor and footer in place and takes PageUp/PageDown, Ctrl+O and Ctrl+T |
+| `extensions/freehand/markdown.go` | the thread's Markdown renderer: headings, fenced code with host highlighting, lists, quotes, rules, tables and inline styling, with wrapping and terminal-control cleaning |
+| `extensions/freehand/command_run.go` | one shell command or codemode script: its kind and glyph, leading-`cd` display, result parsing, timing/exit/cwd metadata, failure and the folded run summary |
 | `extensions/freehand/ui_test.go` | tests for command classification, summaries, wrapping, scrolling and transcript loading |
 | `extensions/freehand/ui_bench_test.go` | micro benchmarks for the per-frame thread, Markdown, wrapping and command classification |
 | `extensions/prompt-arrow/bench_test.go` | micro benchmarks for the `@` completion scan and list drawing |

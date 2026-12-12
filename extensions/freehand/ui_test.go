@@ -115,7 +115,7 @@ func TestConversationRendering(t *testing.T) {
 		Done: true,
 		Took: time.Second,
 	}}
-	u.tools["call-1"] = uiToolState{Done: true}
+	u.tools["call-1"] = commandRun{Done: true}
 
 	lines := stripANSI(strings.Join(u.conversationLines(80), "\n"))
 	joined := lines
@@ -236,7 +236,7 @@ func TestConversationRendersActiveRun(t *testing.T) {
 			{Role: "assistant", Blocks: []uiBlock{{Kind: "toolCall", ID: "call-2", Name: "bash", Args: map[string]any{"command": "ls"}}}},
 		},
 	}}
-	u.tools["call-2"] = uiToolState{}
+	u.tools["call-2"] = commandRun{}
 	joined := strings.Join(u.conversationLines(80), "\n")
 	if !strings.Contains(joined, " ├─ Listing 1 directory…") {
 		t.Fatalf("active run summary missing:\n%s", joined)
@@ -271,7 +271,7 @@ func TestActivityLineWhileWaiting(t *testing.T) {
 	u.streaming = nil
 	u.phase = "tool"
 	u.activeTool = "call-9"
-	u.tools["call-9"] = uiToolState{Name: "bash", Command: "go test ./...", Started: time.Now()}
+	u.tools["call-9"] = commandRun{Name: "bash", Command: "go test ./...", Started: time.Now()}
 	joined = stripANSI(strings.Join(u.conversationLines(80), "\n"))
 	if !strings.Contains(joined, "● Running…") || !strings.Contains(joined, "󰆍  go test ./...") {
 		t.Fatalf("activity line does not show the running command:\n%s", joined)
@@ -398,7 +398,7 @@ func TestFailedCommandAddsCount(t *testing.T) {
 			{Role: "assistant", Blocks: []uiBlock{{Kind: "text", Text: "It failed."}}},
 		},
 	}}
-	u.tools["bad"] = uiToolState{Done: true, Error: true}
+	u.tools["bad"] = commandRun{Done: true, Error: true}
 	joined := strings.Join(u.conversationLines(80), "\n")
 	if !strings.Contains(joined, " ├─ Ran 1 shell command · 1 failed") {
 		t.Fatalf("failed count missing:\n%s", joined)
@@ -527,7 +527,7 @@ func TestPlainCodeDetection(t *testing.T) {
 func TestMarkdownRendering(t *testing.T) {
 	u := newUIState()
 	text := "## Plan\n\nUse `go test` and **bold** and [docs](https://example.com).\n\n```go\nfmt.Println(\"hi\")\n```\n\n- one\n- two"
-	lines := stripANSI(strings.Join(u.markdown(uiBranch, uiPipe, text, 80), "\n"))
+	lines := stripANSI(strings.Join(u.md().markdown(uiBranch, uiPipe, text, 80), "\n"))
 	for _, want := range []string{"├─ Plan", "Use go test and bold and docs (https://example.com).", "fmt.Println(\"hi\")", "- one", "- two"} {
 		if !strings.Contains(lines, want) {
 			t.Errorf("markdown missing %q:\n%s", want, lines)
@@ -661,7 +661,7 @@ func TestFailedCommandShowsItsTail(t *testing.T) {
 		},
 		Done: true, Took: time.Second,
 	}}
-	u.tools["t"] = uiToolState{Name: "bash", Command: "go test ./...", Done: true, Error: true,
+	u.tools["t"] = commandRun{Name: "bash", Command: "go test ./...", Done: true, Error: true,
 		Result: "ok one\nFAIL package\n[exit 1, 2.3s]"}
 	lines := stripANSI(strings.Join(u.conversationLines(100), "\n"))
 	for _, want := range []string{"Ran 1 shell command · 1 failed", "󰆍  go test ./... · 󰔛 2.3s · 󰈆  1", "FAIL package", "Worked for 1s"} {
@@ -676,7 +676,7 @@ func TestActivityLineShowsTheRunningScript(t *testing.T) {
 	u.running = true
 	u.activeTool = "s"
 	u.runStart = time.Now()
-	u.tools["s"] = uiToolState{Name: "codemode", Command: "const files = await tools.bash({command: \"fd\"});", Started: time.Now()}
+	u.tools["s"] = commandRun{Name: "codemode", Command: "const files = await tools.bash({command: \"fd\"});", Started: time.Now()}
 	joined := stripANSI(strings.Join(u.conversationLines(100), "\n"))
 	if !strings.Contains(joined, "● Running…") || !strings.Contains(joined, "  const files = await tools.bash") {
 		t.Fatalf("activity line does not show the running script:\n%s", joined)
@@ -742,8 +742,8 @@ func TestFirstModeShowsOneLinePerCommand(t *testing.T) {
 			{Kind: "toolCall", ID: "b", Name: "bash", Args: map[string]any{"command": "echo two"}},
 		}}},
 	}}
-	u.tools["a"] = uiToolState{Name: "bash", Command: "echo one\necho uno", Done: true, Result: "OUTPUT-UNO\n[exit 0, 0.0s]"}
-	u.tools["b"] = uiToolState{Name: "bash", Command: "echo two", Done: true, Result: "OUTPUT-TWO\n[exit 0, 0.0s]"}
+	u.tools["a"] = commandRun{Name: "bash", Command: "echo one\necho uno", Done: true, Result: "OUTPUT-UNO\n[exit 0, 0.0s]"}
+	u.tools["b"] = commandRun{Name: "bash", Command: "echo two", Done: true, Result: "OUTPUT-TWO\n[exit 0, 0.0s]"}
 
 	u.detail = detailFirst
 	joined := stripANSI(strings.Join(u.conversationLines(100), "\n"))
@@ -794,8 +794,8 @@ func TestGlyphsFollowTheCommandKind(t *testing.T) {
 			{Kind: "toolCall", ID: "r", Name: "bash", Args: map[string]any{"command": "go test ./..."}},
 		}}},
 	}}
-	u.tools["s"] = uiToolState{Name: "bash", Command: "rg -n freehand .", Done: true, Result: "[exit 0, 0.1s]"}
-	u.tools["r"] = uiToolState{Name: "bash", Command: "go test ./...", Done: true, Result: "[exit 0, 0.2s]"}
+	u.tools["s"] = commandRun{Name: "bash", Command: "rg -n freehand .", Done: true, Result: "[exit 0, 0.1s]"}
+	u.tools["r"] = commandRun{Name: "bash", Command: "go test ./...", Done: true, Result: "[exit 0, 0.2s]"}
 	u.detail = detailFirst
 	joined := stripANSI(strings.Join(u.conversationLines(100), "\n"))
 	if !strings.Contains(joined, "󰍉  rg -n freehand .") || !strings.Contains(joined, "󰆍  go test ./...") {
@@ -837,7 +837,7 @@ func TestCommandsModeOmitsTheOutput(t *testing.T) {
 			{Role: "assistant", Blocks: []uiBlock{{Kind: "toolCall", ID: "t", Name: "bash", Args: map[string]any{"command": "echo hi\necho there"}}}},
 		},
 	}}
-	u.tools["t"] = uiToolState{Name: "bash", Command: "echo hi\necho there", Done: true, Result: "hi there\n[exit 0, 0.0s]"}
+	u.tools["t"] = commandRun{Name: "bash", Command: "echo hi\necho there", Done: true, Result: "hi there\n[exit 0, 0.0s]"}
 
 	u.detail = detailCommands
 	commands := stripANSI(strings.Join(u.conversationLines(100), "\n"))
@@ -885,7 +885,7 @@ func TestCommandLinesCarryTheirLanguage(t *testing.T) {
 	// With no host highlighter the lines come back plain, but the whole
 	// command is still passed as code: a multi-line command keeps its lines.
 	call := uiBlock{Kind: "toolCall", ID: "t", Name: "bash", Args: map[string]any{"command": "for f in a b; do\n  echo $f\ndone"}}
-	u.tools["t"] = uiToolState{Name: "bash", Command: "for f in a b; do\n  echo $f\ndone", Done: true, Result: "[exit 0, 0.0s]"}
+	u.tools["t"] = commandRun{Name: "bash", Command: "for f in a b; do\n  echo $f\ndone", Done: true, Result: "[exit 0, 0.0s]"}
 	lines := stripANSI(strings.Join(u.commandDetail(call, false, detailOutput, 100), "\n"))
 	for _, want := range []string{"󰆍  for f in a b; do", "echo $f", "done"} {
 		if !strings.Contains(lines, want) {
@@ -929,8 +929,8 @@ func TestCodemodeRunsFoldWithShellCommands(t *testing.T) {
 		},
 		Done: true, Took: time.Second,
 	}}
-	u.tools["shell"] = uiToolState{Name: "bash", Command: "rg -n freehand .", Done: true, Result: "[exit 0, 0.2s]"}
-	u.tools["script"] = uiToolState{Name: "codemode", Command: "return await tools.bash({command: \"fd -e go\"});", Done: true,
+	u.tools["shell"] = commandRun{Name: "bash", Command: "rg -n freehand .", Done: true, Result: "[exit 0, 0.2s]"}
+	u.tools["script"] = commandRun{Name: "codemode", Command: "return await tools.bash({command: \"fd -e go\"});", Done: true,
 		Result: "Script completed\nWall time 0.1 seconds\nOutput:\n\nextension.go\n"}
 
 	joined := stripANSI(strings.Join(u.conversationLines(100), "\n"))
@@ -966,7 +966,7 @@ func TestFailedScriptShowsItsErrorTail(t *testing.T) {
 			{Role: "toolResult", ToolCall: "s", Blocks: []uiBlock{{Kind: "text", Text: "Script failed\nWall time 0.1 seconds\nOutput:\n\nScript error:\nTypeError: tools.nope is not a function"}}},
 		},
 	}}
-	u.tools["s"] = uiToolState{Name: "codemode", Command: "return tools.nope();", Done: true,
+	u.tools["s"] = commandRun{Name: "codemode", Command: "return tools.nope();", Done: true,
 		Result: "Script failed\nWall time 0.1 seconds\nOutput:\n\nScript error:\nTypeError: tools.nope is not a function"}
 
 	joined := stripANSI(strings.Join(u.conversationLines(100), "\n"))
@@ -1040,7 +1040,7 @@ func TestToolOnlyTurnKeepsPipeBeforeReceipt(t *testing.T) {
 		},
 		Done: true,
 	}}
-	u.tools["t"] = uiToolState{Name: "bash", Command: "go test ./...", Done: true}
+	u.tools["t"] = commandRun{Name: "bash", Command: "go test ./...", Done: true}
 
 	lines := stripANSI(strings.Join(u.conversationLines(80), "\n"))
 	if !strings.Contains(lines, " ├─ Ran 1 shell command\n │\n ╰─ ✓ Done") {
@@ -1103,7 +1103,7 @@ func TestTextAfterARunSummaryGetsAPipeRow(t *testing.T) {
 		},
 		Done: true,
 	}}
-	u.tools["t"] = uiToolState{Name: "bash", Command: "git log", Done: true}
+	u.tools["t"] = commandRun{Name: "bash", Command: "git log", Done: true}
 
 	lines := stripANSI(strings.Join(u.conversationLines(80), "\n"))
 	if !strings.Contains(lines, " ├─ Ran 1 shell command\n │\n ├─ Nothing to adopt.") {
@@ -1157,7 +1157,7 @@ func TestActivityKeepsTheCommandRow(t *testing.T) {
 	thinking := u.activityLines(80)
 
 	u.activeTool = "t"
-	u.tools["t"] = uiToolState{Name: "bash", Command: "go test ./...", Started: time.Now()}
+	u.tools["t"] = commandRun{Name: "bash", Command: "go test ./...", Started: time.Now()}
 	running := u.activityLines(80)
 
 	if len(thinking) != len(running) {
@@ -1178,7 +1178,7 @@ func TestActivityShowsTheCommandWithoutAConsumedCd(t *testing.T) {
 	u.phase = "tool"
 	u.runStart = time.Now()
 	u.activeTool = "t"
-	u.tools["t"] = uiToolState{Name: "bash", Command: "cd /repo && go test ./...", Started: time.Now()}
+	u.tools["t"] = commandRun{Name: "bash", Command: "cd /repo && go test ./...", Started: time.Now()}
 	line := stripANSI(u.activityLines(100)[len(u.activityLines(100))-1])
 	if strings.Contains(line, "cd /repo") {
 		t.Fatalf("activity echoes a cd the tool consumes: %q", line)
@@ -1186,7 +1186,7 @@ func TestActivityShowsTheCommandWithoutAConsumedCd(t *testing.T) {
 	if !strings.Contains(line, promptGlyph("bash", "go test ./...")+"go test ./...") || strings.Contains(line, uiCwdGlyph+"  ") {
 		t.Fatalf("activity does not draw the command and its implicit cwd: %q", line)
 	}
-	u.tools["t"] = uiToolState{Name: "bash", Command: "cd extensions/freehand && go test ./...", Started: time.Now()}
+	u.tools["t"] = commandRun{Name: "bash", Command: "cd extensions/freehand && go test ./...", Started: time.Now()}
 	line = stripANSI(u.activityLines(100)[len(u.activityLines(100))-1])
 	if !strings.Contains(line, promptGlyph("bash", "go test ./...")+"go test ./...") || !strings.Contains(line, uiCwdGlyph+"  extensions/freehand") {
 		t.Fatalf("activity hides the directory a leading cd enters: %q", line)
@@ -1200,12 +1200,12 @@ func TestActivityShowsACwdThatIsNotTheSessionDirectory(t *testing.T) {
 	u.phase = "tool"
 	u.runStart = time.Now()
 	u.activeTool = "t"
-	u.tools["t"] = uiToolState{Name: "bash", Command: "go test ./...", Cwd: "/repo/extensions/freehand", Started: time.Now()}
+	u.tools["t"] = commandRun{Name: "bash", Command: "go test ./...", Cwd: "/repo/extensions/freehand", Started: time.Now()}
 	line := stripANSI(u.activityLines(100)[len(u.activityLines(100))-1])
 	if !strings.Contains(line, "󰆍  go test ./...") || !strings.Contains(line, " · "+uiTimerGlyph+" ") || !strings.Contains(line, " · "+uiCwdGlyph+"  extensions/freehand") {
 		t.Fatalf("running command hides its cwd: %q", line)
 	}
-	u.tools["t"] = uiToolState{Name: "bash", Command: "go test ./...", Cwd: "/repo", Started: time.Now()}
+	u.tools["t"] = commandRun{Name: "bash", Command: "go test ./...", Cwd: "/repo", Started: time.Now()}
 	line = stripANSI(u.activityLines(100)[len(u.activityLines(100))-1])
 	if strings.Contains(line, uiCwdGlyph+"  ") {
 		t.Fatalf("session directory is drawn as an explicit cwd: %q", line)
@@ -1328,7 +1328,7 @@ func TestPasteReservesTheEditorsRows(t *testing.T) {
 func TestCommandDetailShowsItsTimeout(t *testing.T) {
 	u := newUIState()
 	call := uiBlock{Kind: "toolCall", ID: "t", Name: "bash", Args: map[string]any{"command": "sleep 60", "timeout_s": 30}}
-	u.tools["t"] = uiToolState{Name: "bash", Command: "sleep 60", Timeout: 30, HasTimeout: true, Done: true,
+	u.tools["t"] = commandRun{Name: "bash", Command: "sleep 60", Timeout: 30, HasTimeout: true, Done: true,
 		Result: "output\n[exit 0, 0.0s]"}
 	lines := stripANSI(strings.Join(u.commandDetail(call, false, detailFirst, 100), "\n"))
 	if !strings.Contains(lines, "· 󰔞 30s") {
@@ -1344,7 +1344,7 @@ func TestCommandDetailShowsItsCwd(t *testing.T) {
 	if got := u.tools["t"].Cwd; got != "extensions/freehand" {
 		t.Fatalf("tool call cwd = %q, want extensions/freehand", got)
 	}
-	u.tools["t"] = uiToolState{Name: "bash", Command: "go test ./...", Cwd: "extensions/freehand", Done: true,
+	u.tools["t"] = commandRun{Name: "bash", Command: "go test ./...", Cwd: "extensions/freehand", Done: true,
 		Result: "ok\n[exit 0, 0.0s]"}
 	lines := stripANSI(strings.Join(u.commandDetail(call, false, detailFirst, 100), "\n"))
 	if !strings.Contains(lines, "go test ./...") || !strings.Contains(lines, uiCwdGlyph+"  extensions/freehand") {
@@ -1358,7 +1358,7 @@ func TestCommandDetailShowsItsCwd(t *testing.T) {
 func TestCommandDetailLeavesTheDefaultCwdImplicit(t *testing.T) {
 	u := newUIState()
 	call := uiBlock{Kind: "toolCall", ID: "t", Name: "bash", Args: map[string]any{"command": "go test ./..."}}
-	u.tools["t"] = uiToolState{Name: "bash", Command: "go test ./...", Done: true, Result: "[exit 0, 0.0s]"}
+	u.tools["t"] = commandRun{Name: "bash", Command: "go test ./...", Done: true, Result: "[exit 0, 0.0s]"}
 	lines := stripANSI(strings.Join(u.commandDetail(call, false, detailFirst, 100), "\n"))
 	if strings.Contains(lines, uiCwdGlyph+"  ") {
 		t.Fatalf("default cwd is drawn as an explicit one:\n%s", lines)
@@ -1390,7 +1390,7 @@ func TestCommandDetailHidesACdIntoTheSessionDirectory(t *testing.T) {
 	u.cwd = "/repo"
 	call := uiBlock{Kind: "toolCall", ID: "t", Name: "bash", Args: map[string]any{
 		"command": "cd /repo && git status --short"}}
-	u.tools["t"] = uiToolState{Name: "bash", Command: "cd /repo && git status --short", Done: true,
+	u.tools["t"] = commandRun{Name: "bash", Command: "cd /repo && git status --short", Done: true,
 		Result: "[exit 0, 0.0s]"}
 	lines := stripANSI(strings.Join(u.commandDetail(call, false, detailFolded, 100), "\n"))
 	if strings.Contains(lines, "cd /repo") {
@@ -1409,7 +1409,7 @@ func TestCommandDetailNamesTheDirectoryALeadingCdEnters(t *testing.T) {
 	u.cwd = "/repo"
 	call := uiBlock{Kind: "toolCall", ID: "t", Name: "bash", Args: map[string]any{
 		"command": "cd extensions/freehand && go test ./..."}}
-	u.tools["t"] = uiToolState{Name: "bash", Command: "cd extensions/freehand && go test ./...", Done: true,
+	u.tools["t"] = commandRun{Name: "bash", Command: "cd extensions/freehand && go test ./...", Done: true,
 		Result: "ok\n[exit 0, 0.0s]"}
 	lines := stripANSI(strings.Join(u.commandDetail(call, false, detailFolded, 100), "\n"))
 	if strings.Contains(lines, "cd extensions/freehand") {
@@ -1465,7 +1465,7 @@ func TestHistoricalEditNotesAreNotReplayed(t *testing.T) {
 
 func TestIssueReferenceIsNotAHeading(t *testing.T) {
 	u := newUIState()
-	rows := u.markdown(uiBranch, uiPipe, "#381's first merge attempt blocked: the worker refused.", 80)
+	rows := u.md().markdown(uiBranch, uiPipe, "#381's first merge attempt blocked: the worker refused.", 80)
 	if got := stripANSI(rows[0]); !strings.Contains(got, "#381's first merge attempt blocked") {
 		t.Fatalf("an issue reference lost its hash or became a heading: %q", got)
 	}
@@ -1473,18 +1473,18 @@ func TestIssueReferenceIsNotAHeading(t *testing.T) {
 		t.Errorf("an issue reference was styled as a heading: %q", rows[0])
 	}
 	// A heading still needs its hashes and a space.
-	if got := stripANSI(u.markdown(uiBranch, uiPipe, "## Rules", 80)[0]); got != " ├─ Rules" {
+	if got := stripANSI(u.md().markdown(uiBranch, uiPipe, "## Rules", 80)[0]); got != " ├─ Rules" {
 		t.Errorf("real heading = %q", got)
 	}
-	if got := stripANSI(u.markdown(uiBranch, uiPipe, "#hashtag", 80)[0]); !strings.Contains(got, "#hashtag") {
+	if got := stripANSI(u.md().markdown(uiBranch, uiPipe, "#hashtag", 80)[0]); !strings.Contains(got, "#hashtag") {
 		t.Errorf("hashtag lost its hash: %q", got)
 	}
 }
 
 func TestHeadingsCarryPigsWeight(t *testing.T) {
 	u := newUIState()
-	h1 := u.markdown(uiBranch, uiPipe, "# One", 40)[0]
-	h2 := u.markdown(uiBranch, uiPipe, "## Two", 40)[0]
+	h1 := u.md().markdown(uiBranch, uiPipe, "# One", 40)[0]
+	h2 := u.md().markdown(uiBranch, uiPipe, "## Two", 40)[0]
 	if !strings.Contains(h1, "\x1b[1m") || !strings.Contains(h1, "\x1b[4m") {
 		t.Errorf("H1 is not bold and underlined: %q", h1)
 	}
@@ -1501,7 +1501,7 @@ func TestHeadingsCarryPigsWeight(t *testing.T) {
 func TestNestedListsKeepTheirLevel(t *testing.T) {
 	u := newUIState()
 	text := "- merge\n  - re-add the label\n    1. watch the worker\n- then"
-	rows := u.markdown(uiBranch, uiPipe, text, 60)
+	rows := u.md().markdown(uiBranch, uiPipe, text, 60)
 	want := map[int]string{
 		0: uiBranch + "- merge",
 		1: uiPipe + "    " + "- re-add the label",
@@ -1517,7 +1517,7 @@ func TestNestedListsKeepTheirLevel(t *testing.T) {
 
 func TestNestedListWrappedTextHangs(t *testing.T) {
 	u := newUIState()
-	rows := u.markdown(uiBranch, uiPipe, "- a bullet whose text is long enough to wrap at forty columns", 34)
+	rows := u.md().markdown(uiBranch, uiPipe, "- a bullet whose text is long enough to wrap at forty columns", 34)
 	if len(rows) < 2 {
 		t.Fatalf("bullet did not wrap: %q", rows)
 	}
@@ -1530,8 +1530,8 @@ func TestNestedListWrappedTextHangs(t *testing.T) {
 func TestNestedListIndentYieldsToNarrowThreads(t *testing.T) {
 	u := newUIState()
 	deep := "- a\n  - b\n    - c\n      - d"
-	wide := stripANSI(u.markdown(uiBranch, uiPipe, deep, 60)[3])
-	narrow := stripANSI(u.markdown(uiBranch, uiPipe, deep, 26)[3])
+	wide := stripANSI(u.md().markdown(uiBranch, uiPipe, deep, 60)[3])
+	narrow := stripANSI(u.md().markdown(uiBranch, uiPipe, deep, 26)[3])
 	if !strings.HasPrefix(wide, uiPipe+"            - d") {
 		t.Errorf("deep row at 60 columns = %q, want the full 12-column indent", wide)
 	}
@@ -1543,7 +1543,7 @@ func TestNestedListIndentYieldsToNarrowThreads(t *testing.T) {
 func TestMarkdownTableRendering(t *testing.T) {
 	u := newUIState()
 	text := "| Process | PSS |\n|---|---:|\n| pig | 78 |\n| node cell | 125 |"
-	lines := stripANSI(strings.Join(u.markdown(uiBranch, uiPipe, text, 80), "\n"))
+	lines := stripANSI(strings.Join(u.md().markdown(uiBranch, uiPipe, text, 80), "\n"))
 	for _, want := range []string{
 		"╭───────────┬─────╮",
 		"│ Process   │ PSS │",
@@ -1838,7 +1838,7 @@ func TestCommandDetailMovesMetadataUnderWhenTheRowIsTooNarrow(t *testing.T) {
 	u := newUIState()
 	call := uiBlock{Kind: "toolCall", ID: "t", Name: "bash", Args: map[string]any{
 		"command": "go test ./... -run TestTheWholeSuite"}}
-	u.tools["t"] = uiToolState{Name: "bash", Command: "go test ./... -run TestTheWholeSuite", Done: true, Error: true,
+	u.tools["t"] = commandRun{Name: "bash", Command: "go test ./... -run TestTheWholeSuite", Done: true, Error: true,
 		Result: "FAIL\n[exit 1, 2.3s]"}
 	lines := stripANSI(strings.Join(u.commandDetail(call, false, detailFirst, 30), "\n"))
 	rows := strings.Split(lines, "\n")

@@ -40,7 +40,7 @@ func benchThread(turns int) *uiState {
 			Took: time.Duration(20+t) * time.Second,
 		})
 		for n := 0; n < 3; n++ {
-			u.tools[id(n)] = uiToolState{
+			u.tools[id(n)] = commandRun{
 				Name:     "bash",
 				Command:  command(n),
 				Result:   strings.Join(benchOutput, "\n") + "\n[exit 0, 0.2s]",
@@ -48,14 +48,14 @@ func benchThread(turns int) *uiState {
 				Duration: 200 * time.Millisecond,
 			}
 		}
-		u.tools[id(2)] = uiToolState{
+		u.tools[id(2)] = commandRun{
 			Name:     "codemode",
 			Command:  "const hits = await tools.bash({ command: \"rg -n parser\" }); return hits;",
 			Result:   "Script completed in 1.2s\n\nOutput:\n{\"hits\":3}",
 			Done:     true,
 			Duration: 1200 * time.Millisecond,
 		}
-		u.tools[id(3)] = uiToolState{
+		u.tools[id(3)] = commandRun{
 			Name:     "bash",
 			Command:  "git diff --stat",
 			Result:   " parser.go | 12 ++++++------\n[exit 0, 0.1s]",
@@ -130,7 +130,7 @@ func BenchmarkWrapStyled(b *testing.B) {
 	text := strings.Repeat("The fixture still expects the old token, and the parser is the only place that names it. ", 8)
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		_ = u.wrapStyled(uiBranch, uiPipe, text, 100)
+		_ = u.md().wrapStyled(uiBranch, uiPipe, text, 100)
 	}
 }
 
@@ -138,7 +138,7 @@ func BenchmarkMarkdownBlock(b *testing.B) {
 	u := newUIState()
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		_ = u.markdownBlock(uiBranch, uiPipe, benchMarkdown, 100, nil)
+		_ = u.md().markdownBlock(uiBranch, uiPipe, benchMarkdown, 100, nil)
 	}
 }
 
