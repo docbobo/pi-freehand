@@ -1,4 +1,4 @@
-package freehand
+package freehandui
 
 import (
 	"fmt"
@@ -37,8 +37,11 @@ func barWidth(columns int) int {
 	}
 }
 
-func (s *state) footerSnapshot(ctx sdk.Context) footerSnapshot {
-	snapshot := footerSnapshot{model: ctx.Model(), cost: s.totals.cost}
+func (u *uiState) footerSnapshot(ctx sdk.Context) footerSnapshot {
+	u.mu.Lock()
+	cost, last, estimate := u.cost, u.lastContextTokens, u.contextEst
+	u.mu.Unlock()
+	snapshot := footerSnapshot{model: ctx.Model(), cost: cost}
 	if thinking, err := ctx.GetThinkingLevel(); err == nil {
 		snapshot.thinking = thinking
 	}
@@ -53,7 +56,7 @@ func (s *state) footerSnapshot(ctx sdk.Context) footerSnapshot {
 		piPercent = usage.Percent
 	}
 	snapshot.level, snapshot.hasLevel, snapshot.approximate = footerContextLevel(
-		s.lastContextTokens, s.contextEst, window, piTokens, piPercent)
+		last, estimate, window, piTokens, piPercent)
 	return snapshot
 }
 
@@ -80,11 +83,11 @@ func footerContextLevel(last, estimate *float64, window int, piTokens, piPercent
 
 // installFooter replaces PiG's footer with the FreeHand one. Rendering reads
 // only the snapshot, so a later frame cannot call into a stale session.
-func (s *state) installFooter(ctx sdk.Context) {
-	if !active(ctx) {
-		return // not the Freehand project: leave PiG alone
+func (u *uiState) installFooter(ctx sdk.Context) {
+	if !ctx.HasUI() || ctx.Mode() != "tui" {
+		return
 	}
-	snapshot := s.footerSnapshot(ctx)
+	snapshot := u.footerSnapshot(ctx)
 	theme := ctx.UITheme()
 	_ = ctx.SetFooterRenderer(func(width int) []string {
 		return []string{renderFooter(width, snapshot, theme)}

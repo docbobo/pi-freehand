@@ -5,7 +5,7 @@
 # Piglet `local:` origins cannot resolve outside the rig, so these are copies.
 # Never edit them here: run `make sync` and change the source rig instead.
 #
-# The authored extensions, `extensions/freehand` and `extensions/prompt-arrow`,
+# The authored extensions, `extensions/freehand` and `extensions/freehand-ui`,
 # are not touched.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)

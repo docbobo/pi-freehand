@@ -78,7 +78,6 @@ type state struct {
 	// the next request reports real usage again.
 	lastContextTokens *float64
 	contextEst        *float64
-	ui                *uiState
 }
 
 func (s *state) reset() {
@@ -99,7 +98,6 @@ func (s *state) reset() {
 	s.contextSkills = nil
 	s.lastContextTokens = nil
 	s.contextEst = nil
-	s.ui = newUIState()
 }
 
 // projectPath resolves a FreeHand project file from the working directory,
@@ -228,7 +226,7 @@ func (s *state) writeTranscriptAt(path string) {
 	s.writtenCount = len(s.items)
 }
 
-func (s *state) note(text string) {
+func (s *state) note(ctx sdk.Context, text string) {
 	s.items = append(s.items, map[string]any{
 		"role":       "custom",
 		"customType": noteType,
@@ -237,8 +235,8 @@ func (s *state) note(text string) {
 		"timestamp":  time.Now().UnixMilli(),
 	})
 	s.ids = append(s.ids, s.newID())
-	if s.ui != nil {
-		s.ui.addNote(text)
+	if connected(ctx) {
+		_ = ctx.Events().Emit(noteChannel, text)
 	}
 }
 
@@ -448,7 +446,7 @@ func (s *state) addedMessageAt(line map[string]any, cwd string, ctx sdk.Context)
 					}
 					bytes, err := os.ReadFile(path)
 					if err != nil {
-						s.note(fmt.Sprintf("[harness] could not read the image %s; that line was left out.", stringValue(part["path"])))
+						s.note(ctx, fmt.Sprintf("[harness] could not read the image %s; that line was left out.", stringValue(part["path"])))
 						continue
 					}
 					mime := imageTypes[strings.ToLower(filepath.Ext(path))]
@@ -776,7 +774,7 @@ func (s *state) adoptIfEditedAt(path, cwd string, pool []map[string]any, ctx sdk
 	lines, ok := parseLines(raw)
 	s.writtenHash = hash
 	if !ok {
-		s.note("[harness] your edited transcript could not be parsed; the previous transcript is used.")
+		s.note(ctx, "[harness] your edited transcript could not be parsed; the previous transcript is used.")
 		return false
 	}
 	tail := []map[string]any{}
@@ -785,7 +783,7 @@ func (s *state) adoptIfEditedAt(path, cwd string, pool []map[string]any, ctx sdk
 	}
 	messages, ids, ok := s.fromLines(lines, pool, tail, cwd, ctx)
 	if !ok {
-		s.note("[harness] your edited transcript has an entry that is neither text nor images; the previous transcript is used.")
+		s.note(ctx, "[harness] your edited transcript has an entry that is neither text nor images; the previous transcript is used.")
 		return false
 	}
 	before := s.writtenCount
@@ -808,7 +806,7 @@ func (s *state) adoptIfEditedAt(path, cwd string, pool []map[string]any, ctx sdk
 		}
 	}
 	s.editedPending = true
-	s.note(fmt.Sprintf("[harness] loaded your edited transcript (%d -> %d lines).", before, len(lines)))
+	s.note(ctx, fmt.Sprintf("[harness] loaded your edited transcript (%d -> %d lines).", before, len(lines)))
 	return true
 }
 

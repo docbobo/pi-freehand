@@ -2,7 +2,7 @@
 # Apply the PiG patches this rig needs, idempotently. The first reports native
 # editor-slot selectors through ui_prompt_start/ui_prompt_end; the second lets
 # a session replacement started from a delegated editor's key press (/new from
-# prompt-arrow's editor) return the host call that runs it.
+# the prompt gutter's editor) return the host call that runs it.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 root=${PIG_SOURCE_ROOT:-/home/admin/src/PiG}

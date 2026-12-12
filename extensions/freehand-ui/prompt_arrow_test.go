@@ -1,4 +1,4 @@
-package prompt_arrow
+package freehandui
 
 import "testing"
 

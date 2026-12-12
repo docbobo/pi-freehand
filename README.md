@@ -54,7 +54,7 @@ FreeHand](#how-it-maps-onto-freehand) gives the line-by-line comparison.
 ## The Piglets
 
 One shared manifest, `freehand-base.yaml`, defines the prompt, the tools, the
-`freehand` extension, `prompt-arrow`, `tokyo-night` and the Tokyo Night themes.
+`freehand` and `freehand-ui` extensions, `tokyo-night` and the Tokyo Night themes.
 Three thin manifests extend it:
 
 | Piglet | What it adds |
@@ -329,27 +329,32 @@ and `/tree` and `/fork` still work on PiG's log.
 ## Layout
 
 The extensions authored in this rig live in the visible `extensions/` tree, so
-ordinary `rg` and `fd` find them. Three extensions are vendored copies kept in
-`vendor/extensions/`; `make sync` overwrites them from their source rigs. The
-hidden `.pig/` directory holds only the rig's configuration: `settings.json`,
-the theme, and the runtime prompt.
+ordinary `rg` and `fd` find them. `freehand` is the harness and `freehand-ui`
+is everything the host draws; they are separate Go modules that share the
+transcript file and two channels on PiG's event bus (`freehand/hud` (and its `freehand/hud/request` query) for the footer's
+figures, and `freehand/note` for harness notes). Three more extensions
+are vendored copies kept in `vendor/extensions/`; `make sync` overwrites them
+from their source rigs. The hidden `.pig/` directory holds only the rig's
+configuration: `settings.json`, the theme, and the runtime prompt.
 
 ## Files
 
 | File | What it does |
 |---|---|
 | `.pig/freehand/prompt.md` | FreeHand's prompt, word for word, with its two runtime placeholders resolved |
-| `extensions/freehand/extension.go` | system prompt override, context/turn events, meter, revert |
+| `extensions/freehand/extension.go` | the harness: system prompt override, context/turn events, meter, revert; publishes the footer's figures on PiG's event bus |
 | `extensions/freehand/context.go` | FreeHand's `<context>` block: environment, user and project instructions, skills, MCP servers; built once for the first user message, 40,000 characters per file |
 | `extensions/freehand/transcript.go` | the editable JSONL transcript, message construction, repair |
 | `extensions/freehand/bash_tool.go` | FreeHand's `bash`: 120 s default, a `cwd` or leading `cd DIR &&` as the directory, detached-job hint, middle truncation |
-| `extensions/freehand/footer.go` | FreeHand's one-line footer: model and effort, busy hint, context bar, cost; the context figure matches the meter and carries `≈` after an edit estimate |
-| `extensions/freehand/ui.go` | the full-screen FreeHand UI: shaded messages, folded shell runs with failure tails, a non-default working directory after each command's status, turn receipts and the live activity line; it leaves PiG's editor and footer in place and takes PageUp/PageDown, Ctrl+O and Ctrl+T |
-| `extensions/freehand/markdown.go` | the thread's Markdown renderer: headings, fenced code with host highlighting, lists, quotes, rules, tables and inline styling, with wrapping and terminal-control cleaning |
-| `extensions/freehand/command_run.go` | one shell command or codemode script: its kind and glyph, leading-`cd` display, result parsing, timing/exit/cwd metadata, failure and the folded run summary |
-| `extensions/freehand/ui_test.go` | tests for command classification, summaries, wrapping, scrolling and transcript loading |
-| `extensions/freehand/ui_bench_test.go` | micro benchmarks for the per-frame thread, Markdown, wrapping and command classification |
-| `extensions/prompt-arrow/bench_test.go` | micro benchmarks for the `@` completion scan and list drawing |
+| `extensions/freehand-ui/extension.go` | the UI extension: starts the overlay, owns the footer and shortcuts, and reads the harness's totals from the event bus |
+| `extensions/freehand-ui/footer.go` | FreeHand's one-line footer: model and effort, busy hint, context bar, cost; the context figure matches the meter and carries `≈` after an edit estimate |
+| `extensions/freehand-ui/ui.go` | the full-screen FreeHand UI: shaded messages, folded shell runs with failure tails, a non-default working directory after each command's status, turn receipts and the live activity line; it leaves PiG's editor and footer in place and takes PageUp/PageDown, Ctrl+O and Ctrl+T |
+| `extensions/freehand-ui/markdown.go` | the thread's Markdown renderer: headings, fenced code with host highlighting, lists, quotes, rules, tables and inline styling, with wrapping and terminal-control cleaning |
+| `extensions/freehand-ui/command_run.go` | one shell command or codemode script: its kind and glyph, leading-`cd` display, result parsing, timing/exit/cwd metadata, failure and the folded run summary |
+| `extensions/freehand-ui/prompt_arrow.go` | the `› ` prompt gutter with aligned continuation lines, the empty-prompt placeholder, and `@` file completion |
+| `extensions/freehand-ui/ui_test.go` | tests for command classification, summaries, wrapping, scrolling and transcript loading |
+| `extensions/freehand-ui/ui_bench_test.go` | micro benchmarks for the per-frame thread, Markdown, wrapping and command classification |
+| `extensions/freehand-ui/prompt_arrow_bench_test.go` | micro benchmarks for the `@` completion scan and list drawing |
 | `.pig/settings.json` | `defaultTools: ["bash"]`, compaction off, theme `freehand` |
 | `.pig/themes/freehand.json` | the rig theme: Tokyo Night's hues with brighter ink, a readable dim, and a wider gap between text and accent |
 | `.pig/freehand/config.json` | optional: `bash_timeout_s` (default 120), `tool_output_max_chars` (default 40000) |
@@ -432,7 +437,7 @@ hides — not for `/tree`, not for a cancelled selector, not for a paste.
 
 ### Session replacement patch
 
-A delegated editor component (prompt-arrow's) runs every key inside a host
+A delegated editor component (the prompt gutter's) runs every key inside a host
 call: the component calls its base editor's `handleInput`, the host handles the
 key, and the reply waits until that returns. When the key submits `/new`,
 `/resume`, `/fork` or `/clone`, the host starts a session replacement, whose
@@ -578,7 +583,7 @@ whole session:
 
 The prompt path has one host round trip less too: while the known editor text
 has no `@`, a single printable key cannot open the completion token, so
-`prompt-arrow` skips `GetText` and the path scan for it.
+`freehand-ui`'s prompt editor skips `GetText` and the path scan for it.
 
 `scripts/bench.sh -bench CommandKind` narrows the run; `BENCH=RenderBody make
 bench` does the same through the Makefile.
@@ -653,8 +658,8 @@ default.
 
 ## The Piglet and global settings
 
-`freehand-base.yaml` declares the shared rig (prompt, the `freehand` extension
-plus `codemode`, `prompt-arrow` and `tokyo-night` copied in by
+`freehand-base.yaml` declares the shared rig (prompt, the `freehand` and
+`freehand-ui` extensions, `codemode`, and `tokyo-night` copied in by
 `scripts/sync-extensions.sh`, `tools: [bash]`, no ambient discovery, and the
 Tokyo Night themes). `freehand.yaml`, `freehand-gc.yaml` and
 `freehand-opencode.yaml` extend it and add their provider hooks. None of

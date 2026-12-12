@@ -12,4 +12,4 @@ directories wholesale.
 
 Edit the source rig and run `make sync`; edits made here are lost on the next
 sync. The extensions authored in this rig live one level up, in
-`extensions/` — `freehand` and `prompt-arrow`.
+`extensions/` — `freehand` and `freehand-ui`.

@@ -3,8 +3,6 @@ package freehand
 import (
 	"encoding/json"
 	"errors"
-	"os"
-	"runtime"
 	"time"
 
 	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
@@ -24,21 +22,10 @@ func Extension() *sdk.Extension {
 	e := sdk.New(extensionName)
 	s := &state{}
 	e.RegisterTool(bashToolDefinition())
-	registerUIEvents(e, s)
-
-	// PageUp/PageDown are extension shortcuts, not raw terminal listeners:
-	// PiG handles the alternate screen's viewport keys before raw listeners,
-	// so PageUp would otherwise scroll PiG's transcript and expose its UI.
-	e.Shortcut("pageUp", "Scroll the FreeHand transcript up", func(sdk.Context) error {
-		if s.ui != nil {
-			s.ui.scrollBy(10)
-		}
-		return nil
-	})
-	e.Shortcut("pageDown", "Scroll the FreeHand transcript down", func(sdk.Context) error {
-		if s.ui != nil {
-			s.ui.scrollBy(-10)
-		}
+	// The UI starts on its own session_start, which may run before or after
+	// this one; it asks for the seeded totals once it is ready.
+	_, _ = e.Events().On(hudRequestChannel, func(ctx sdk.Context, _ any) error {
+		s.emitHUD(ctx)
 		return nil
 	})
 
@@ -47,58 +34,27 @@ func Extension() *sdk.Extension {
 		s.reset()
 		s.seedTotals(ctx)
 		enforceLoadout(ctx)
-		s.installFooter(ctx)
-		s.startUI(ctx)
-		return nil, nil
-	})
-
-	// PiG's fullscreen exit prints its own transcript, which under the overlay
-	// is the host UI rather than FreeHand's thread. This handler writes
-	// FreeHand's thread to the restored terminal before PiG prints the resume
-	// hint, replacing that transcript when the host printed one.
-	e.OnSessionShutdown(func(ctx sdk.Context, data map[string]any) (any, error) {
-		if !active(ctx) || ctx.Mode() != "tui" || !ctx.HasUI() || stringValue(data["reason"]) != "quit" {
-			return nil, nil
-		}
-		if s.ui == nil {
-			return nil, nil
-		}
-		// PiG prints its transcript as it leaves fullscreen unless the user
-		// chose the resume-hint exit; FreeHand's dump replaces that output.
-		replace := true
-		if settings, err := ctx.GetSettings(); err == nil {
-			if output, _ := settings["fullscreenExitOutput"].(string); output == "resume-hint" {
-				replace = false
-			}
-		}
-		// The host copies an extension's stdout on its own goroutine, so a
-		// frame written there could land after PiG's resume line. The terminal
-		// itself is ordered; a fused extension must not touch the process's
-		// stdout, and a run without a terminal has nowhere to print.
-		if tty := openExitTerminal(); tty != nil {
-			defer tty.Close()
-			_ = s.ui.writeExitDump(tty, replace)
-		}
+		s.emitHUD(ctx)
 		return nil, nil
 	})
 
 	e.OnEvent(sdk.EventAgentStart, func(ctx sdk.Context, _ map[string]any) (any, error) {
-		s.installFooter(ctx)
+		s.emitHUD(ctx)
 		return nil, nil
 	})
 
 	e.OnEvent(sdk.EventAgentEnd, func(ctx sdk.Context, _ map[string]any) (any, error) {
-		s.installFooter(ctx)
+		s.emitHUD(ctx)
 		return nil, nil
 	})
 
 	e.OnEvent(sdk.EventModelSelect, func(ctx sdk.Context, _ map[string]any) (any, error) {
-		s.installFooter(ctx)
+		s.emitHUD(ctx)
 		return nil, nil
 	})
 
 	e.OnEvent(sdk.EventThinkingLevelSelect, func(ctx sdk.Context, _ map[string]any) (any, error) {
-		s.installFooter(ctx)
+		s.emitHUD(ctx)
 		return nil, nil
 	})
 
@@ -166,7 +122,7 @@ func Extension() *sdk.Extension {
 				s.lastGood = cloneMessages(s.items)
 				s.poolLen = len(pool)
 				s.writeTranscript(ctx)
-				s.installFooter(ctx)
+				s.emitHUD(ctx)
 				return map[string]any{"messages": messageList(s.items)}, nil
 			}
 			// No file (a new session): PiG's messages are the transcript from here on.
@@ -214,7 +170,7 @@ func Extension() *sdk.Extension {
 			s.writeTranscript(ctx)
 		}
 		if adopted {
-			s.installFooter(ctx)
+			s.emitHUD(ctx)
 		}
 		return map[string]any{"messages": messageList(s.items)}, nil
 	})
@@ -244,7 +200,7 @@ func Extension() *sdk.Extension {
 		// transcript, and the edited transcript it carried is not accepted.
 		// agent_before_settle restores it.
 		if stringValue(message["stopReason"]) == "error" {
-			s.installFooter(ctx)
+			s.emitHUD(ctx)
 			return nil, nil
 		}
 
@@ -287,7 +243,7 @@ func Extension() *sdk.Extension {
 		})
 		s.ids = append(s.ids, s.newID())
 		s.writeTranscript(ctx)
-		s.installFooter(ctx)
+		s.emitHUD(ctx)
 		return nil, nil
 	})
 
@@ -301,7 +257,7 @@ func Extension() *sdk.Extension {
 		errorID, reason, _ := findErrorEntry(ctx)
 		s.restoreLastGood(reason)
 		s.writeTranscript(ctx)
-		s.installFooter(ctx)
+		s.emitHUD(ctx)
 
 		entries := []any{}
 		if errorID != "" {
@@ -322,7 +278,7 @@ func Extension() *sdk.Extension {
 		s.compacting = false
 		s.resetFromBranch = true
 		enforceLoadout(ctx)
-		s.installFooter(ctx)
+		s.emitHUD(ctx)
 		return nil, nil
 	})
 	e.OnEvent(sdk.EventSessionCompactFailed, func(_ sdk.Context, _ map[string]any) (any, error) {
@@ -331,30 +287,10 @@ func Extension() *sdk.Extension {
 	})
 	e.OnEvent(sdk.EventSessionTree, func(_ sdk.Context, _ map[string]any) (any, error) {
 		s.resetFromBranch = true
-		if s.ui != nil {
-			// The tree restored the branch at its selected entry; a scroll
-			// left from the view before the menu would leave a gap under the
-			// transcript, so return to the live tail.
-			s.ui.scrollToTail()
-		}
 		return nil, nil
 	})
 
 	return e
-}
-
-// openExitTerminal opens the controlling terminal for the final dump. It is
-// nil in a run that has none, such as a remote view with no local tty.
-func openExitTerminal() *os.File {
-	if tty, err := os.OpenFile("/dev/tty", os.O_WRONLY, 0); err == nil {
-		return tty
-	}
-	if runtime.GOOS == "windows" {
-		if tty, err := os.OpenFile("CONOUT$", os.O_WRONLY, 0); err == nil {
-			return tty
-		}
-	}
-	return nil
 }
 
 func messagesFrom(value any) []map[string]any {
@@ -432,6 +368,34 @@ func findErrorEntry(ctx sdk.Context) (string, string, bool) {
 	}
 	return "", "the request failed", false
 }
+
+// The UI extension draws the footer and the thread. The harness publishes the
+// figures the footer needs on PiG's shared event bus; the payload is the whole
+// contract between the two extensions besides the transcript file.
+const (
+	hudChannel        = "freehand/hud"
+	hudRequestChannel = "freehand/hud/request"
+	noteChannel       = "freehand/note"
+)
+
+func (s *state) emitHUD(ctx sdk.Context) {
+	if !connected(ctx) || !active(ctx) {
+		return
+	}
+	payload := map[string]any{"cost": s.totals.cost}
+	if s.lastContextTokens != nil {
+		payload["last"] = *s.lastContextTokens
+	}
+	if s.contextEst != nil {
+		payload["estimate"] = *s.contextEst
+	}
+	_ = ctx.Events().Emit(hudChannel, payload)
+}
+
+// connected reports whether ctx came from the host. The zero Context is the
+// SDK's unconnected value, which unit tests pass; a host call on it panics, so
+// the harness publishes only to a real session.
+func connected(ctx sdk.Context) bool { return ctx != (sdk.Context{}) }
 
 // basePromptSections are the sections PiG builds from settings, tools, project
 // rules, docs and the active Piglet. PiG's project_context, cwd, skills and

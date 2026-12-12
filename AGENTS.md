@@ -28,8 +28,8 @@ before searching the tree.
 
 | Extension | Where | What it provides | Loaded by |
 | --- | --- | --- | --- |
-| `freehand` | `extensions/freehand` | The rig's purpose: forced FreeHand prompt, `bash` tool, editable transcript, footer, and the full-screen tree UI. `ui.go` is the large one (~3,000 lines); the README's Files table maps the rest. | every Piglet, and plain `pig` |
-| `prompt-arrow` | `extensions/prompt-arrow` | The `› ` prompt gutter with aligned continuation lines, the empty-prompt placeholder, and `@` file completion. | all Piglets, via `freehand-base` |
+| `freehand` | `extensions/freehand` | The harness: forced FreeHand prompt, `bash` tool, editable transcript, and the context block. It publishes the footer's figures on PiG's event bus. | every Piglet, and plain `pig` |
+| `freehand-ui` | `extensions/freehand-ui` | The UI: full-screen thread tree, Markdown and command rendering, footer, and the `› ` prompt gutter with placeholder and `@` file completion. `ui.go` is the large one; the README's Files table maps the rest. | all Piglets, via `freehand-base` |
 | `tokyo-night` | `vendor/extensions/tokyo-night` | Embeds the four Tokyo Night theme JSONs, installs missing ones under `<config>/agent/themes/`, restores the selected variant, and adds `/tokyo-night`. The four themes are also declared as resources in `freehand-base.yaml`. | all Piglets, via `freehand-base` |
 | `gc-hooks` | `vendor/extensions/gc-hooks` | Native port of Gas City's `gc-hooks.js`, hook for hook: prime, handoff, injected nudges and unread mail, plus transcript mirroring. | `freehand-gc`, `freehand-opencode` |
 | `opencode-console` | `vendor/extensions/opencode-console` | Connects an OpenCode workspace: model catalogs, instructions, skills, remote MCP servers, policy checks, console watches, and `/opencode-console`. | `freehand-opencode` |
@@ -37,7 +37,7 @@ before searching the tree.
 `codemode` also appears in `freehand-base.yaml`, but it ships with PiG and has
 no directory here.
 
-`freehand` and `prompt-arrow` are authored in this rig. The other three are
+`freehand` and `freehand-ui` are authored in this rig. The other three are
 copies: `tokyo-night` and `opencode-console` from `../pig-extensions/`, and
 `gc-hooks` from `../gc-hooks/.pig/extensions/gc-hooks`. Edit a copy in its
 source rig and run `make sync`; anything under `vendor/extensions/` is

@@ -1,4 +1,4 @@
-package freehand
+package freehandui
 
 import (
 	"fmt"

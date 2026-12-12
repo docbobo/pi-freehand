@@ -1,4 +1,4 @@
-package freehand
+package freehandui
 
 import (
 	"encoding/json"
@@ -120,6 +120,12 @@ type uiState struct {
 
 	hideThinking bool // PiG hideThinkingBlock: Ctrl+T toggles it
 
+	// The harness's running figures for the footer, as last published on the
+	// event bus.
+	cost              float64
+	lastContextTokens *float64
+	contextEst        *float64
+
 	flash      string
 	flashUntil time.Time
 	spinStop   chan struct{}
@@ -219,14 +225,11 @@ func (u *uiState) syncThinkingSetting(ctx sdk.Context) bool {
 	return true
 }
 
-// startUI opens the FreeHand-style full-screen transcript. It covers PiG's
-// main transcript but leaves the editor and footer below it to the host.
-func (s *state) startUI(ctx sdk.Context) {
-	if !active(ctx) || !ctx.HasUI() || ctx.Mode() != "tui" {
-		return
-	}
-	u := s.ui
-	if u == nil {
+// start opens the FreeHand-style full-screen transcript. It covers PiG's
+// main transcript; the editor and the footer keep the rows below it, and the
+// footer is replaced by the FreeHand one.
+func (u *uiState) start(ctx sdk.Context) {
+	if !ctx.HasUI() || ctx.Mode() != "tui" {
 		return
 	}
 	u.ctx = ctx
@@ -349,10 +352,10 @@ func (s *state) startUI(ctx sdk.Context) {
 	}
 	u.scheduleDockRefresh()
 	go u.watchSize()
-	go u.run(s)
+	go u.run()
 }
 
-func (u *uiState) run(s *state) {
+func (u *uiState) run() {
 	// PiG closes a remote overlay when its message queue fills ("focused
 	// input queue is full"), which takes the full-screen UI down with it.
 	// Mount again on a fresh queue rather than leaving the session on PiG's
@@ -1576,7 +1579,7 @@ func (u *uiState) measureDock(width int) bool {
 	if err != nil {
 		return false
 	}
-	// prompt-arrow draws "› " before the first row and gives the editor a
+	// The prompt gutter draws "› " before the first row and gives the editor a
 	// width two cells narrower; the editor keeps one more cell for the cursor.
 	content := editorRows(text, max(1, width-3), editorLineLimit(height))
 	content += completionRows(text)
@@ -1680,7 +1683,7 @@ func (u *uiState) growDockForPaste(data string) {
 
 // completionRows is the extra dock height an open completion list adds. The
 // overlay must end above it, or the menu it is offering is hidden behind the
-// transcript. prompt-arrow's @ list shows up to eight paths and a position
+// transcript. The prompt gutter's @ list shows up to eight paths and a position
 // row; PiG's / list shows its five-item window below the editor frame.
 func completionRows(text string) int {
 	lines := strings.Split(text, "\n")
@@ -2534,12 +2537,9 @@ func jsonUnmarshal(data string, value any) error { return json.Unmarshal([]byte(
 
 // ---------- events ----------
 
-func registerUIEvents(e *sdk.Extension, s *state) {
-	ready := func(ctx sdk.Context) *uiState {
-		return s.ui
-	}
+func registerUIEvents(e *sdk.Extension, host *uiHost) {
 	e.OnEvent(sdk.EventMessageStart, func(ctx sdk.Context, data map[string]any) (any, error) {
-		u := ready(ctx)
+		u := host.get()
 		if u == nil {
 			return nil, nil
 		}
@@ -2552,7 +2552,7 @@ func registerUIEvents(e *sdk.Extension, s *state) {
 		return nil, nil
 	})
 	e.OnEvent(sdk.EventMessageUpdate, func(ctx sdk.Context, data map[string]any) (any, error) {
-		u := s.ui
+		u := host.get()
 		if u == nil {
 			return nil, nil
 		}
@@ -2569,7 +2569,7 @@ func registerUIEvents(e *sdk.Extension, s *state) {
 		return nil, nil
 	})
 	e.OnEvent(sdk.EventMessageEnd, func(ctx sdk.Context, data map[string]any) (any, error) {
-		u := ready(ctx)
+		u := host.get()
 		if u == nil {
 			return nil, nil
 		}
@@ -2584,7 +2584,7 @@ func registerUIEvents(e *sdk.Extension, s *state) {
 		return nil, nil
 	})
 	e.OnEvent(sdk.EventToolExecutionStart, func(ctx sdk.Context, data map[string]any) (any, error) {
-		u := ready(ctx)
+		u := host.get()
 		if u == nil {
 			return nil, nil
 		}
@@ -2605,7 +2605,7 @@ func registerUIEvents(e *sdk.Extension, s *state) {
 		return nil, nil
 	})
 	e.OnEvent(sdk.EventToolExecutionEnd, func(ctx sdk.Context, data map[string]any) (any, error) {
-		u := ready(ctx)
+		u := host.get()
 		if u == nil {
 			return nil, nil
 		}
@@ -2623,7 +2623,7 @@ func registerUIEvents(e *sdk.Extension, s *state) {
 		return nil, nil
 	})
 	e.OnEvent(sdk.EventAgentStart, func(ctx sdk.Context, _ map[string]any) (any, error) {
-		u := ready(ctx)
+		u := host.get()
 		if u == nil {
 			return nil, nil
 		}
@@ -2631,7 +2631,7 @@ func registerUIEvents(e *sdk.Extension, s *state) {
 		return nil, nil
 	})
 	e.OnEvent(sdk.EventAgentEnd, func(ctx sdk.Context, _ map[string]any) (any, error) {
-		u := ready(ctx)
+		u := host.get()
 		if u == nil {
 			return nil, nil
 		}
@@ -2639,14 +2639,13 @@ func registerUIEvents(e *sdk.Extension, s *state) {
 		return nil, nil
 	})
 	e.OnEvent(sdk.EventAgentSettled, func(ctx sdk.Context, _ map[string]any) (any, error) {
-		s.installFooter(ctx)
-		if s.ui != nil {
-			s.ui.touch()
+		if u := host.get(); u != nil {
+			u.touch()
 		}
 		return nil, nil
 	})
 	e.OnEvent(sdk.EventTurnEnd, func(ctx sdk.Context, _ map[string]any) (any, error) {
-		u := ready(ctx)
+		u := host.get()
 		if u == nil {
 			return nil, nil
 		}

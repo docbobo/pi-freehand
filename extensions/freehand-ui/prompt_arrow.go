@@ -1,4 +1,4 @@
-// Package prompt_arrow renders "› " at the start of the input prompt line, with
+// The prompt chrome renders "› " at the start of the input prompt line, with
 // continuation lines aligned under the text. The editor stays the host's
 // editor, so keybindings, autocomplete, history, and mouse cursor placement work.
 // While the editor is empty it shows a dim placeholder instead of a blank line.
@@ -6,7 +6,7 @@
 // A custom editor receives no autocomplete provider from the host, so the "@"
 // file completion is implemented here: the editor lists matching paths and
 // handles up/down/tab/enter while the list is open.
-package prompt_arrow
+package freehandui
 
 import (
 	"fmt"
@@ -299,9 +299,10 @@ func (e *promptArrowEditor) HandleMouse(event sdk.EditorMouseEvent) error {
 	return e.Editor.HandleMouse(event)
 }
 
-func Extension() *sdk.Extension {
-	e := sdk.New("prompt-arrow")
-
+// registerPromptArrow gives the host editor the "› " gutter, its placeholder
+// and "@" file completion. FreeHand's full-screen thread leaves the editor in
+// place, so both faces of the UI share one extension.
+func registerPromptArrow(e *sdk.Extension) {
 	e.OnSessionStart(func(ctx sdk.Context, _ map[string]any) (any, error) {
 		if ctx.Mode() != "tui" {
 			return nil, nil
@@ -315,6 +316,4 @@ func Extension() *sdk.Extension {
 		}
 		return nil, nil
 	})
-
-	return e
 }

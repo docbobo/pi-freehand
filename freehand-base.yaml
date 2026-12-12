@@ -9,8 +9,8 @@ extensions:
     tools: [codemode]
   - name: freehand
     origins: [local:./extensions/freehand]
-  - name: prompt-arrow
-    origins: [local:./extensions/prompt-arrow]
+  - name: freehand-ui
+    origins: [local:./extensions/freehand-ui]
   - name: tokyo-night
     origins: [local:./vendor/extensions/tokyo-night]
 
