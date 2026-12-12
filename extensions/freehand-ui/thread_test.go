@@ -186,21 +186,27 @@ func TestFoldedSummaryShowsRunningCommands(t *testing.T) {
 	for i, line := range lines {
 		plain[i] = stripANSI(line)
 	}
-	if len(plain) != 3 {
-		t.Fatalf("folded summary = %d rows, want the summary and two running tasks:\n%s", len(plain), strings.Join(plain, "\n"))
+	if len(plain) != 5 {
+		t.Fatalf("folded summary = %d rows, want the summary, its child connector, two running tasks and the trunk between them:\n%s", len(plain), strings.Join(plain, "\n"))
 	}
 	if !strings.Contains(plain[0], "Running 2 shell commands…") {
 		t.Errorf("summary = %q, want the live run count", plain[0])
 	}
+	if plain[1] != " │  │" {
+		t.Errorf("child connector = %q, want the run tree's vertical", plain[1])
+	}
 	for _, want := range []string{"gh run watch 49026338677", "2m 18s", "15m 00s", "running"} {
-		if !strings.Contains(plain[1], want) {
+		if !strings.Contains(plain[2], want) {
 			t.Errorf("running task lost %q:\n%s", want, strings.Join(plain, "\n"))
 		}
 	}
 	if strings.Contains(strings.Join(plain, "\n"), "streamed output") {
 		t.Errorf("folded summary showed the running output tail:\n%s", strings.Join(plain, "\n"))
 	}
-	if !strings.Contains(plain[2], "python3 report.py") {
+	if plain[3] != " │  │" {
+		t.Errorf("task connector = %q, want the trunk between the two children", plain[3])
+	}
+	if !strings.Contains(plain[4], "python3 report.py") {
 		t.Errorf("second running task lost its command:\n%s", strings.Join(plain, "\n"))
 	}
 }
@@ -241,7 +247,7 @@ func TestCommandDetailPreviewsOnlyTheRunningOutput(t *testing.T) {
 	u.toolUpdate("t", "one\ntwo\nthree\nfour")
 	call := uiBlock{Kind: "toolCall", ID: "t", Name: "bash", Args: map[string]any{"command": "python3 report.py"}}
 
-	lines := u.commandDetail(call, false, detailFirst, 100)
+	lines := u.commandDetail(call, false, detailFirst, 100, true)
 	got := stripANSI(strings.Join(lines, "\n"))
 	for _, want := range []string{"two", "three", "four"} {
 		if !strings.Contains(got, want) {
@@ -253,7 +259,7 @@ func TestCommandDetailPreviewsOnlyTheRunningOutput(t *testing.T) {
 	}
 
 	u.toolEnd("t", false, 2*time.Second, "one\ntwo\nthree\nfour\n[exit 0, 2.0s]")
-	lines = u.commandDetail(call, false, detailFirst, 100)
+	lines = u.commandDetail(call, false, detailFirst, 100, true)
 	got = stripANSI(strings.Join(lines, "\n"))
 	for _, gone := range []string{"one", "two", "three", "four"} {
 		if strings.Contains(got, gone) {
@@ -271,7 +277,7 @@ func TestCommandDetailDoesNotDuplicateOutputInOutputMode(t *testing.T) {
 	u.toolEnd("t", false, time.Second, "one\ntwo\nthree\nfour\n[exit 0, 1.0s]")
 	call := uiBlock{Kind: "toolCall", ID: "t", Name: "bash", Args: map[string]any{"command": "report.sh"}}
 
-	lines := u.commandDetail(call, false, detailOutput, 100)
+	lines := u.commandDetail(call, false, detailOutput, 100, true)
 	got := stripANSI(strings.Join(lines, "\n"))
 	if strings.Count(got, "four") != 1 {
 		t.Fatalf("output mode repeated the tail:\n%s", got)
@@ -301,7 +307,7 @@ func TestCommandOutputAlignsWithTheCommandText(t *testing.T) {
 			} else {
 				u.toolUpdate("t", "one\ntwo\nthree")
 			}
-			lines := u.commandDetail(call, tc.failed, tc.mode, 100)
+			lines := u.commandDetail(call, tc.failed, tc.mode, 100, true)
 			plain := make([]string, len(lines))
 			for i, line := range lines {
 				plain[i] = stripANSI(line)
@@ -333,5 +339,86 @@ func TestCommandRunningOnlyWhileACommandRowIsLive(t *testing.T) {
 	u.toolEnd("t", false, time.Second, "[exit 0, 1.0s]")
 	if u.commandRunning() {
 		t.Fatal("a finished command row was still reported as running")
+	}
+}
+
+// A run's commands are children of its summary: a second branch and vertical,
+// and every hanging row starts at the command text, past the child branch and
+// the glyph. The last child closes the group.
+func TestCommandsHangUnderTheRunSummary(t *testing.T) {
+	u := newUIState()
+	u.detail = detailFirst
+	commands := []string{
+		"sed -n '510,550p' README.md; echo ====; ls ~/.pig/piglets 2>/dev/null; pig piglet --help 2>&1",
+		"gh release view freehand-opencode/v0.1.13 --json assets,tagName,url -q '.tagName, .url, (.assets)'",
+		"pig piglet pull --help 2>&1 | head -60",
+	}
+	calls := make([]uiBlock, 0, len(commands))
+	for i, command := range commands {
+		id := itoa(i)
+		u.toolStart(id, "bash", command, "", 60, true)
+		u.toolEnd(id, false, time.Duration(i)*time.Second, "[exit 0, 0.0s]")
+		calls = append(calls, uiBlock{Kind: "toolCall", ID: id, Name: "bash", Args: map[string]any{"command": command}})
+	}
+	lines := u.summaryLine(calls, 120)
+	plain := make([]string, len(lines))
+	for i, line := range lines {
+		plain[i] = stripANSI(line)
+	}
+	if len(plain) < 4 {
+		t.Fatalf("summary = %d rows, want the tree and its hanging metadata:\n%s", len(plain), strings.Join(plain, "\n"))
+	}
+	if !strings.Contains(plain[0], "Ran 3 shell commands") {
+		t.Errorf("summary = %q, want the run count", plain[0])
+	}
+	if plain[1] != " │  │" {
+		t.Errorf("child connector = %q, want the run tree's vertical", plain[1])
+	}
+	if !strings.HasPrefix(plain[2], " │  ├─ ") {
+		t.Errorf("first command = %q, want a child branch", plain[2])
+	}
+	hanging, trunks := false, 0
+	for _, row := range plain {
+		if strings.HasPrefix(row, " │  │     ") {
+			hanging = true
+		}
+		if row == " │  │" {
+			trunks++
+		}
+	}
+	if !hanging {
+		t.Errorf("no command metadata hangs at the command text:\n%s", strings.Join(plain, "\n"))
+	}
+	if trunks != 3 {
+		t.Errorf("trunk rows = %d, want one under the summary and one between each pair of children:\n%s", trunks, strings.Join(plain, "\n"))
+	}
+	last := plain[len(plain)-1]
+	if !strings.HasPrefix(last, " │  ╰─ ") {
+		t.Errorf("last row = %q, want the closing child branch", last)
+	}
+}
+
+// Two command rows that both keep their metadata inline leave no hanging row
+// to carry the trunk, so a bare trunk row separates the siblings.
+func TestAdjacentOneRowCommandsGetATrunkRow(t *testing.T) {
+	u := newUIState()
+	u.detail = detailFirst
+	calls := make([]uiBlock, 0, 2)
+	for i, command := range []string{"git status --short", "rg -n 'tree' ."} {
+		id := itoa(i)
+		u.toolStart(id, "bash", command, "", 0, false)
+		u.toolEnd(id, false, time.Second, "[exit 0, 1.0s]")
+		calls = append(calls, uiBlock{Kind: "toolCall", ID: id, Name: "bash", Args: map[string]any{"command": command}})
+	}
+	lines := u.summaryLine(calls, 120)
+	plain := make([]string, len(lines))
+	for i, line := range lines {
+		plain[i] = stripANSI(line)
+	}
+	if len(plain) != 5 {
+		t.Fatalf("summary = %d rows, want the tree and the trunk between the commands:\n%s", len(plain), strings.Join(plain, "\n"))
+	}
+	if plain[1] != " │  │" || plain[3] != " │  │" {
+		t.Errorf("trunks = %q, %q; want one under the summary and one between the commands:\n%s", plain[1], plain[3], strings.Join(plain, "\n"))
 	}
 }

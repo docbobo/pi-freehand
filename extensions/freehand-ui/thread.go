@@ -810,7 +810,7 @@ func (u *thread) summaryLine(pending []uiBlock, width int) []string {
 			failed = append(failed, call)
 		}
 	}
-	out := make([]string, 0, 4)
+	out := make([]string, 0, 8)
 	if len(names) > 0 || scripts > 0 {
 		// FreeHand dims the folded run once it is done; while one call still
 		// runs the present-tense line stays in the normal color, and only a
@@ -824,9 +824,52 @@ func (u *thread) summaryLine(pending []uiBlock, width int) []string {
 		}
 		out = append(out, u.md().wrapStyled(uiBranch, u.theme.Fg("borderMuted", uiPipe), styled, width)...)
 	}
+	// The commands and scripts are children of the run summary, not siblings:
+	// they hang off a second branch so a run reads as one step with its own
+	// rows. The fold keeps only a running command and the first few failures.
+	type child struct {
+		call   uiBlock
+		failed bool
+	}
+	children := make([]child, 0, len(pending))
+	truncatedFailed := false
 	if u.detail == detailFolded {
 		for _, call := range running {
-			out = append(out, u.runningCommandDetail(call, width)...)
+			children = append(children, child{call: call})
+		}
+		for i, call := range failed {
+			if i >= 3 {
+				truncatedFailed = true
+				break
+			}
+			children = append(children, child{call: call, failed: true})
+		}
+	} else {
+		for _, call := range pending {
+			if isCommandTool(call.Name) {
+				children = append(children, child{call: call})
+			}
+		}
+	}
+	if len(children) > 0 {
+		out = append(out, u.md().mark(uiPipe)+u.md().mark("│"))
+		for i, c := range children {
+			last := i == len(children)-1 && !truncatedFailed
+			var rows []string
+			switch {
+			case c.failed:
+				rows = u.commandDetail(c.call, true, detailFolded, width, last)
+			case u.detail == detailFolded:
+				rows = u.runningCommandDetail(c.call, width, last)
+			default:
+				rows = u.commandDetail(c.call, false, u.detail, width, last)
+			}
+			out = append(out, rows...)
+			// Every pair of siblings is separated by a bare trunk row, whether
+			// the child above kept its metadata inline or hung it below.
+			if i < len(children)-1 {
+				out = append(out, u.md().mark(uiPipe)+u.md().mark("│"))
+			}
 		}
 	}
 	for _, call := range others {
@@ -835,28 +878,16 @@ func (u *thread) summaryLine(pending []uiBlock, width int) []string {
 	if len(names) == 0 && scripts == 0 {
 		return out
 	}
-	if u.detail != detailFolded {
-		for _, call := range pending {
-			if isCommandTool(call.Name) {
-				out = append(out, u.commandDetail(call, false, u.detail, width)...)
-			}
-		}
-		return out
-	}
-	for i, call := range failed {
-		if i >= 3 {
-			break
-		}
-		out = append(out, u.commandDetail(call, true, detailFolded, width)...)
-	}
-	if len(failed) > 3 {
+	if truncatedFailed {
 		more := fmt.Sprintf("… and %d more failed", len(failed)-3)
 		if width >= 56 {
 			more += " (ctrl+o for every command)"
 		} else {
 			more += " (ctrl+o)"
 		}
-		out = append(out, u.md().mark(uiIndent)+u.theme.Fg("dim", more))
+		// Start the note at the command text column, past the closing branch
+		// and the width every command glyph occupies.
+		out = append(out, u.md().mark(uiPipe+"╰─ ")+strings.Repeat(" ", 3)+u.theme.Fg("dim", more))
 	}
 	return out
 }
@@ -905,19 +936,19 @@ func (u *thread) otherToolDetail(call uiBlock, width int) []string {
 // mode keeps its later lines folded, the commands mode unfolds them, and the
 // output mode adds the response. Until the output mode draws the whole response,
 // the last three lines of what the command has written stay under it.
-func (u *thread) commandDetail(call uiBlock, failed bool, mode uiDetail, width int) []string {
-	return u.commandDetailRows(call, failed, mode, width, true)
+func (u *thread) commandDetail(call uiBlock, failed bool, mode uiDetail, width int, last bool) []string {
+	return u.commandDetailRows(call, failed, mode, width, true, last)
 }
 
 // runningCommandDetail draws the command under way under the folded summary:
 // one command row with its clock, timeout, cwd and "running", without the tail
 // of output that the expanded modes show. The summary is often the only thing
 // on screen, so this is where the task itself has to be named.
-func (u *thread) runningCommandDetail(call uiBlock, width int) []string {
-	return u.commandDetailRows(call, false, detailFolded, width, false)
+func (u *thread) runningCommandDetail(call uiBlock, width int, last bool) []string {
+	return u.commandDetailRows(call, false, detailFolded, width, false, last)
 }
 
-func (u *thread) commandDetailRows(call uiBlock, failed bool, mode uiDetail, width int, withTail bool) []string {
+func (u *thread) commandDetailRows(call uiBlock, failed bool, mode uiDetail, width int, withTail, last bool) []string {
 	st := u.tools[call.ID]
 	if st.Name == "" {
 		st.Name = call.Name
@@ -951,16 +982,21 @@ func (u *thread) commandDetailRows(call uiBlock, failed bool, mode uiDetail, wid
 	if failed {
 		statusRole = "error"
 	}
-	lead := uiPipe + "  "
-	if failed {
-		lead = uiIndent
+	// A command is a child of its run summary: a branch for the row itself,
+	// and a blank of the same width with a vertical line for everything that
+	// hangs below it. The last child closes the group, so its hanging rows
+	// carry blanks instead of a dangling pipe.
+	branch, blank := "├─ ", "│  "
+	if last {
+		branch, blank = "╰─ ", "   "
 	}
+	lead := uiPipe + branch
 	glyph := promptGlyph(st.Name, command)
 	// The command's text starts past its glyph. Everything that belongs to the
 	// command — the rest of a script, its metadata and its response — hangs
 	// from that column, so the output reads under the command and not under
 	// the glyph.
-	textLead := lead + strings.Repeat(" ", sdktui.VisibleWidth(glyph))
+	textLead := uiPipe + blank + strings.Repeat(" ", sdktui.VisibleWidth(glyph))
 	out := make([]string, 0, 8)
 	head := u.md().mark(lead) + u.theme.Fg("accent", glyph) + first
 	// The count, duration, timeout, closing status and cwd are not in the

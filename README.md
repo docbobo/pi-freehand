@@ -143,6 +143,11 @@ the conversation the way FreeHand does:
  ├─ I'll run the suite and look at the failures.
  │
  ├─ Read 2 files, listed 1 directory, ran 3 shell commands · 1 failed
+ │  │
+ │  ├─ 󰈙  cat parser_test.go
+ │  │
+ │  ╰─ 󰆍  go test ./...
+ │       󰔛 1.4s · 󰔞 2m 00s
  ├─ Two tests fail in the parser; the fixture still expects the old token.
  │
  ╰─ ✓ Worked for 58s
@@ -182,9 +187,12 @@ output stays out of the transcript. Thinking blocks follow PiG's
 is false, hidden when it is true, and Ctrl+T flips both together. While a
 command or script is still running, the folded summary keeps its row underneath
 — the command, its clock, its timeout and `running` — without the streamed
-output tail. A failed command adds `· N failed` and shows the command, how it
-ended, and the last eight lines of its output; a failed script does the same,
-with its `Script error:` tail. Ctrl+O walks four modes — the folded summary,
+output tail. A run's commands and scripts hang from its summary as children,
+under a `│` trunk and a second `├─`/`╰─` branch; the last child closes the
+group, and a bare trunk row separates each pair of children. A failed command
+adds `· N failed` and shows the command, how it ended, and the last eight lines
+of its output; a failed script does the same, with its `Script error:` tail.
+Ctrl+O walks four modes — the folded summary,
 the first line of each command, every command and script whole without its
 output, then every command and script whole with its output — and shift+Ctrl+O
 walks them back; each step flashes what it shows. A terminal that cannot tell
@@ -197,10 +205,11 @@ timeout, a door for its exit code and a folder tree for a cwd outside the
 session — and holds back a script's later lines and a here-document's body for
 the next mode; once it unfolds them the count goes, since there is nothing
 left to count. The count and those four stay on that row while it fits; when it
-does not, they move to an indented row underneath and wrap rather than being
-cut off. A leading `cd DIR &&` is not drawn as part of the command: the tool
-turns it into the invocation's directory, so the row shows the command that
-runs and the folder tree names `DIR` when it is not the session directory.
+does not, they move to a row hanging at the command text, past the child branch
+and the glyph, and wrap rather than being cut off. A leading `cd DIR &&` is not
+drawn as part of the command: the tool turns it into the invocation's
+directory, so the row shows the command that runs and the folder tree names
+`DIR` when it is not the session directory.
 Every command line is
 highlighted too — a shell command as bash, a codemode script as JavaScript —
 and so is a response whose language we can name: a JSON value (what most
