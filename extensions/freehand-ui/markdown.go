@@ -639,8 +639,9 @@ func splitNumbered(line string) (string, string) {
 }
 
 // inline styles the Markdown a paragraph can carry: **bold**, *italic*,
-// `code`, ~~strike~~ and [text](url). Links are shown as text and address, as
-// FreeHand's terminal renderer does, instead of as an OSC 8 hyperlink.
+// `code`, ~~strike~~ and [text](url). A terminal that advertises hyperlinks
+// gets the label as an OSC 8 link; otherwise the address follows it in
+// parentheses, as PiG draws a link without hyperlink support.
 func (m markdownRenderer) inline(text string) string {
 	var b strings.Builder
 	for i := 0; i < len(text); {
@@ -684,10 +685,17 @@ func (m markdownRenderer) inline(text string) string {
 				if strings.HasPrefix(rest, "](") {
 					if end := strings.IndexByte(rest, ')'); end >= 0 {
 						label, url := text[i+1:i+close], rest[2:end]
-						b.WriteString(m.theme.Underline(m.theme.Fg("mdLink", m.inline(label))))
-						b.WriteString(" (")
-						b.WriteString(m.theme.Fg("mdLinkUrl", url))
-						b.WriteString(")")
+						link := m.theme.Underline(m.theme.Fg("mdLink", m.inline(label)))
+						if sdktui.GetCapabilities().Hyperlinks {
+							b.WriteString(sdktui.Hyperlink(link, url))
+						} else {
+							b.WriteString(link)
+							if !sameLinkText(label, url) {
+								b.WriteString(" (")
+								b.WriteString(m.theme.Fg("mdLinkUrl", url))
+								b.WriteString(")")
+							}
+						}
 						i += close + end + 1
 						continue
 					}
@@ -698,6 +706,13 @@ func (m markdownRenderer) inline(text string) string {
 		i++
 	}
 	return b.String()
+}
+
+// sameLinkText reports whether the label already is the address, as in an
+// autolink, so the fallback does not print the URL twice. PiG ignores a
+// mailto: prefix for the same comparison.
+func sameLinkText(label, url string) bool {
+	return label == url || label == strings.TrimPrefix(url, "mailto:")
 }
 
 func isWordByte(b byte) bool {
