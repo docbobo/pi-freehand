@@ -24,9 +24,16 @@ follow the workspace's policies.
   WebSocket listener also wakes a fully idle session.
 - Adds `/opencode-console` to refresh the workspace now.
 
+The workspace parts apply only while the session runs a provider the workspace
+serves: `opencode`, `opencode-go`, or one named in its model catalog. A session
+on another provider gets no `opencode_workspace_instructions` section, no skill
+filtering and no policy `check`, and its turn start does not refresh the
+workspace.
+
 Session start reads the cached workspace from local files only, so it never
-waits on the CLI or the network. The first turn refreshes the snapshot before
-the request; `/opencode-console` refreshes it on demand.
+waits on the CLI or the network. The first turn on a workspace provider
+refreshes the snapshot before the request; `/opencode-console` refreshes it on
+demand.
 
 ## State
 

@@ -52,8 +52,11 @@ func Extension() *sdk.Extension {
 	})
 
 	e.OnEvent(sdk.EventResourcesDiscover, func(ctx sdk.Context, _ map[string]any) (any, error) {
+		if !s.servesProvider(ctx.ModelProvider()) {
+			return nil, nil
+		}
 		ws := s.current()
-		if ws == nil || !ws.signedIn() {
+		if ws == nil {
 			return nil, nil
 		}
 		path := s.skillsPath()
@@ -64,8 +67,11 @@ func Extension() *sdk.Extension {
 	})
 
 	e.OnEvent(sdk.EventBeforeAgentStart, func(ctx sdk.Context, data map[string]any) (any, error) {
+		if !s.servesProvider(ctx.ModelProvider()) {
+			return nil, nil
+		}
 		ws := s.current()
-		if ws == nil || !ws.signedIn() {
+		if ws == nil {
 			return nil, nil
 		}
 		options, _ := data["systemPromptOptions"].(map[string]any)
@@ -83,6 +89,9 @@ func Extension() *sdk.Extension {
 	})
 
 	e.OnEvent(sdk.EventToolCall, func(ctx sdk.Context, data map[string]any) (any, error) {
+		if !s.servesProvider(ctx.ModelProvider()) {
+			return nil, nil
+		}
 		toolName, _ := data["toolName"].(string)
 		input, _ := data["input"].(map[string]any)
 		if input == nil {
@@ -96,7 +105,7 @@ func Extension() *sdk.Extension {
 	})
 
 	e.OnEvent(sdk.EventUserBash, func(ctx sdk.Context, data map[string]any) (any, error) {
-		if !s.signedIn() {
+		if !s.servesProvider(ctx.ModelProvider()) {
 			return nil, nil
 		}
 		command, _ := data["command"].(string)
@@ -118,7 +127,7 @@ func Extension() *sdk.Extension {
 	})
 
 	e.OnEvent(sdk.EventInput, func(ctx sdk.Context, data map[string]any) (any, error) {
-		if !s.signedIn() {
+		if !s.servesProvider(ctx.ModelProvider()) {
 			return nil, nil
 		}
 		text, _ := data["text"].(string)
@@ -159,6 +168,9 @@ func Extension() *sdk.Extension {
 	})
 
 	e.OnEvent(sdk.EventTurnStart, func(ctx sdk.Context, _ map[string]any) (any, error) {
+		if !s.servesProvider(ctx.ModelProvider()) {
+			return nil, nil
+		}
 		s.refresh(ctx, false)
 		s.pollWatches(ctx)
 		return nil, nil
@@ -206,6 +218,31 @@ func (s *service) signedIn() bool {
 		return ws.signedIn()
 	}
 	return loadCredential() != nil
+}
+
+// consoleProviderNames are the providers an OpenCode Console workspace serves
+// even before its cached model catalog has loaded.
+var consoleProviderNames = map[string]bool{"opencode": true, "opencode-go": true}
+
+// servesProvider reports whether provider belongs to the signed-in Console
+// workspace: one in its model catalog, or one of its fixed provider names. The
+// workspace's instructions, skill filtering, turn-start refresh and policy
+// checks apply only to those runs, so a session on another provider neither
+// receives Console instructions nor pays for a Console CLI check on every
+// request.
+func (s *service) servesProvider(provider string) bool {
+	if provider == "" || !s.signedIn() {
+		return false
+	}
+	if consoleProviderNames[provider] {
+		return true
+	}
+	ws := s.current()
+	if ws == nil {
+		return false
+	}
+	_, ok := ws.desiredProviders()[provider]
+	return ok
 }
 
 func (s *service) sessionStart(ctx sdk.Context) {
@@ -279,7 +316,7 @@ func (s *service) providerRequestDeny(ctx sdk.Context, data map[string]any) *pol
 	if provider == "" {
 		provider = ctx.ModelProvider()
 	}
-	if provider == "" {
+	if !s.servesProvider(provider) {
 		return nil
 	}
 	return s.providerDeny(ctx, provider)
