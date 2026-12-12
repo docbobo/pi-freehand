@@ -215,7 +215,9 @@ highlighted too — a shell command as bash, a codemode script as JavaScript —
 and so is a response whose language we can name: a JSON value (what most
 codemode scripts return, console block and all), a unified diff, a file a tool
 read, typed by its path, or a file a shell command printed whole (`cat`, `head`,
-`tail`). Everything else stays dim.
+`tail`). Everything else stays dim, except a plain response that is a unified
+diff: a `diff --git` header or a `@@` hunk makes its additions take the
+success colour, its removals the error colour and its hunks the accent.
 
 While a request is in flight the thread's live end says what the model is doing
 (`● Thinking…`, `● Writing…` or `● Running…`), how long the turn has taken and
@@ -241,8 +243,13 @@ PiG's transcript.
 The overlay ends above the editor's top border, re-measures the prompt as it
 wraps, and reserves the rows of an open `/` or `@` completion list, so the
 editor's frame, its menu and the footer keep the rows they draw. It takes
-PageUp/PageDown for scrolling, Ctrl+O / shift+Ctrl+O for the command detail
+PageUp/PageDown for scrolling, Alt+Up/Down to jump to the previous or next
+prompt and Alt+End to the last one, Ctrl+O / shift+Ctrl+O for the command detail
 modes and Ctrl+T for thinking visibility, and otherwise stays out of the way.
+When the thread overflows the view, a one-column scrollbar sits on its right
+edge; a click on it moves the view, and a click on a folded run summary walks
+the detail modes without moving the reader's place. The overlay takes no other
+mouse input.
 
 On quit, FreeHand writes its own thread to the restored terminal from
 `session_shutdown`, through `/dev/tty` (or `CONOUT$`) so it precedes PiG's

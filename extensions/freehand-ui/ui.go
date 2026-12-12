@@ -131,6 +131,9 @@ type uiState struct {
 	unsubInput func()
 	unsubTheme func()
 	width      int
+	// frame is the geometry and hit ranges of the last rendered body, for
+	// mapping mouse events and prompt jumps back to transcript rows.
+	frame      viewFrame
 	dockTimer  *time.Timer
 	wheelTimer *time.Timer
 	wheelDelta int
@@ -153,6 +156,19 @@ type uiState struct {
 	// cached is the rendered transcript, without the activity and flash rows
 	// that change on their own. cacheRows is set only on the snapshot Render
 	// works from, so tests and other callers see a fresh render.
+}
+
+// viewFrame records what the last body render drew: the transcript range on
+// screen and the rows that belong to a user prompt or a folded run summary.
+type viewFrame struct {
+	total      int
+	start      int
+	bodyHeight int
+	width      int
+	maxScroll  int
+	scroll     int
+	users      []int
+	summaries  []lineSpan
 }
 
 func newUIState() *uiState {
@@ -259,17 +275,8 @@ func (u *uiState) start(ctx sdk.Context) {
 			// settings-changed event to redraw on.
 			u.thread.toggleHideThinking()
 			u.touch()
-		case sdktui.MatchesKey(data, sdktui.Key.PageUp):
-			u.mu.Lock()
-			u.scrollUp(10)
-			u.touchGeometryLocked()
-			u.mu.Unlock()
-			return sdk.TerminalInputResult{Consume: true}
-		case sdktui.MatchesKey(data, sdktui.Key.PageDown):
-			u.mu.Lock()
-			u.scrollDown(10)
-			u.touchGeometryLocked()
-			u.mu.Unlock()
+		}
+		if u.scrollKey(data) {
 			return sdk.TerminalInputResult{Consume: true}
 		}
 		return sdk.TerminalInputResult{}
@@ -432,6 +439,7 @@ func (c *overlayComponent) Render(width int) []string {
 	// The cache clamps the offset into the frame it just built: content can
 	// shrink under the viewport (folding a command, a new layout).
 	u.viewport.finish(ticket, snap.cache, width, out, snap.maxScroll)
+	u.frame = snap.frame
 	u.mu.Unlock()
 	return out
 }
@@ -541,6 +549,14 @@ func (c *overlayComponent) HandleInput(data string) (sdk.RemoteComponentResult, 
 }
 
 func (c *overlayComponent) HandleMouse(event sdk.MouseEvent) (sdk.RemoteComponentResult, error) {
+	// Act on the press, not the click that follows it: a summary click that
+	// ran on both would walk two detail modes and land back where it started.
+	if event.Type == sdk.MousePress {
+		if event.Button == sdk.MouseButtonLeft {
+			c.u.click(event.X, event.Y)
+		}
+		return sdk.RemoteComponentResult{}, nil
+	}
 	if event.Type != sdk.MouseWheel {
 		return sdk.RemoteComponentResult{}, nil
 	}
@@ -777,6 +793,32 @@ func (u *uiState) touchGeometryLocked() {
 		f := u.invalidate
 		go f()
 	}
+}
+
+// scrollKey handles the viewport's own keys: the prompt jumps, PageUp and
+// PageDown. The host editor keeps every other key.
+func (u *uiState) scrollKey(data string) bool {
+	switch {
+	case sdktui.MatchesKey(data, sdktui.Key.Alt("up")):
+		return u.jumpPrompt(-1)
+	case sdktui.MatchesKey(data, sdktui.Key.Alt("down")):
+		return u.jumpPrompt(1)
+	case sdktui.MatchesKey(data, sdktui.Key.Alt("end")):
+		return u.jumpPrompt(0)
+	case sdktui.MatchesKey(data, sdktui.Key.PageUp):
+		u.mu.Lock()
+		u.scrollUp(10)
+		u.touchGeometryLocked()
+		u.mu.Unlock()
+		return true
+	case sdktui.MatchesKey(data, sdktui.Key.PageDown):
+		u.mu.Lock()
+		u.scrollDown(10)
+		u.touchGeometryLocked()
+		u.mu.Unlock()
+		return true
+	}
+	return false
 }
 
 // ---------- input ----------
@@ -1056,7 +1098,150 @@ func (u *uiState) renderBody(width, height int) []string {
 	for i := range body {
 		body[i] = sdktui.TruncateToWidth(body[i], width, "", false)
 	}
+	u.frame = viewFrame{
+		total:      len(lines),
+		start:      start,
+		bodyHeight: bodyHeight,
+		width:      width,
+		maxScroll:  maxScroll,
+		scroll:     scroll,
+		users:      u.userRows,
+		summaries:  u.summarySpans,
+	}
+	if maxScroll > 0 && width >= 10 {
+		body = u.scrollbar(body, width, bodyHeight, maxScroll, scroll)
+	}
 	return body
+}
+
+// scrollbar paints a one-column track and thumb over the body's last column.
+// The transcript keeps the width it wrapped at, so a long line loses its last
+// cell under the track rather than reflowing for it.
+func (u *uiState) scrollbar(body []string, width, bodyHeight, maxScroll, scroll int) []string {
+	thumb, top := scrollbarThumb(bodyHeight, maxScroll, scroll)
+	track := u.theme.Fg("borderMuted", "│")
+	thumbs := u.theme.Fg("dim", "┃")
+	content := width - 1
+	for i := range body {
+		glyph := track
+		if i >= top && i < top+thumb {
+			glyph = thumbs
+		}
+		body[i] = padVisible(truncateLine(body[i], content), content) + glyph
+	}
+	return body
+}
+
+// scrollbarThumb returns the thumb's height and its first row. scroll counts
+// from the live tail, so row 0 of the thumb is the oldest line.
+func scrollbarThumb(bodyHeight, maxScroll, scroll int) (height, top int) {
+	total := maxScroll + bodyHeight
+	if total <= 0 || bodyHeight <= 0 {
+		return 0, 0
+	}
+	height = bodyHeight * bodyHeight / total
+	if height < 1 {
+		height = 1
+	}
+	if height > bodyHeight {
+		height = bodyHeight
+	}
+	travel := bodyHeight - height
+	if travel <= 0 || maxScroll <= 0 {
+		return height, 0
+	}
+	top = (maxScroll - scroll) * travel / maxScroll
+	return height, top
+}
+
+// scrollbarScroll maps a click at row y on the scrollbar to a scroll offset,
+// putting the thumb's centre at the click and clamping at both ends.
+func scrollbarScroll(f viewFrame, y int) int {
+	height, _ := scrollbarThumb(f.bodyHeight, f.maxScroll, f.scroll)
+	travel := f.bodyHeight - height
+	if travel <= 0 || f.maxScroll <= 0 {
+		return 0
+	}
+	top := y - height/2
+	if top < 0 {
+		top = 0
+	}
+	if top > travel {
+		top = travel
+	}
+	return f.maxScroll - top*f.maxScroll/travel
+}
+
+// click handles a left press inside the overlay. A press on the scrollbar
+// moves the view; a press on a folded run summary walks the detail modes
+// without leaving the reader's place in the thread.
+func (u *uiState) click(x, y int) bool {
+	u.mu.Lock()
+	f := u.frame
+	if f.total == 0 || f.bodyHeight <= 0 || y < 0 || y >= f.bodyHeight || x < 0 || x >= f.width {
+		u.mu.Unlock()
+		return false
+	}
+	if f.maxScroll > 0 && x >= f.width-1 && f.width >= 10 {
+		u.scroll = scrollbarScroll(f, y)
+		u.touchGeometryLocked()
+		u.mu.Unlock()
+		return true
+	}
+	line := f.start + y
+	onSummary := false
+	for _, span := range f.summaries {
+		if line >= span.start && line < span.end {
+			onSummary = true
+			break
+		}
+	}
+	u.mu.Unlock()
+	if onSummary {
+		u.cycleDetailAt(false, true)
+		return true
+	}
+	return false
+}
+
+// jumpPrompt moves the view to a user prompt: the previous one, the next one,
+// or the last one. scroll counts from the tail, so a prompt at row r is the
+// top of the view when scroll is total-bodyHeight-r.
+func (u *uiState) jumpPrompt(direction int) bool {
+	u.mu.Lock()
+	f := u.frame
+	if f.maxScroll <= 0 || len(f.users) == 0 {
+		u.mu.Unlock()
+		return false
+	}
+	top := f.start
+	target := -1
+	switch direction {
+	case -1:
+		for i := len(f.users) - 1; i >= 0; i-- {
+			if f.users[i] < top {
+				target = f.users[i]
+				break
+			}
+		}
+	case 1:
+		for _, row := range f.users {
+			if row > top {
+				target = row
+				break
+			}
+		}
+	default:
+		target = f.users[len(f.users)-1]
+	}
+	if target < 0 {
+		u.mu.Unlock()
+		return false
+	}
+	u.scroll = max(0, min(f.maxScroll, f.total-f.bodyHeight-target))
+	u.touchGeometryLocked()
+	u.mu.Unlock()
+	return true
 }
 
 // render draws the overlay's frame: the transcript rows above the host dock.
@@ -1283,9 +1468,16 @@ func tailLines(body string, limit int, hint string) []string {
 // terminal does after a redraw. A terminal that cannot tell shift+ctrl+o from
 // ctrl+o sends the same byte, so there it simply advances.
 func (u *uiState) cycleDetail(back bool) {
+	u.cycleDetailAt(back, false)
+}
+
+// cycleDetailAt is cycleDetail for a caller that wants the view to stay where
+// it is, as a click on a run summary does. Folding shrinks the content under
+// the offset, so the next frame clamps it into the thread.
+func (u *uiState) cycleDetailAt(back, keepScroll bool) {
 	flash, folded := u.thread.cycleDetail(back)
 	u.mu.Lock()
-	if folded {
+	if folded && !keepScroll {
 		u.scroll = 0
 	}
 	u.flash = flash

@@ -38,7 +38,15 @@ type thread struct {
 
 	detail       uiDetail // ctrl+o: the folded run, its commands, or their output
 	hideThinking bool     // PiG hideThinkingBlock: Ctrl+T toggles it
+
+	// The rows transcriptLines drew, recorded on the snapshot so the overlay
+	// can map a click or a jump back to the turn that put the row there.
+	userRows     []int
+	summarySpans []lineSpan
 }
+
+// lineSpan is a half-open range of transcript rows.
+type lineSpan struct{ start, end int }
 
 // snapshot copies the thread for one frame. Rendering reads the copy, so a
 // long redraw never holds the lock the event handlers use.
@@ -581,6 +589,11 @@ func (u *thread) shimmer(text string, elapsed time.Duration) string {
 // the scroll offset moves.
 func (u *thread) transcriptLines(width int) []string {
 	lines := make([]string, 0, 128)
+	userRows := make([]int, 0, len(u.turns))
+	summarySpans := make([]lineSpan, 0, 8)
+	defer func() {
+		u.userRows, u.summarySpans = userRows, summarySpans
+	}()
 	for i := range u.turns {
 		t := &u.turns[i]
 		if t.Note != "" {
@@ -590,6 +603,7 @@ func (u *thread) transcriptLines(width int) []string {
 			// so its messages must render after it, not be skipped with it.
 		}
 		if t.HasUser {
+			userRows = append(userRows, len(lines))
 			if reminder, ok := systemReminderText(t.Prompt); ok {
 				lines = append(lines, u.systemReminderLines(reminder, width)...)
 			} else {
@@ -602,7 +616,11 @@ func (u *thread) transcriptLines(width int) []string {
 			if len(pending) == 0 {
 				return false
 			}
+			start := len(lines)
 			lines = append(lines, u.summaryLine(pending, width)...)
+			if len(lines) > start {
+				summarySpans = append(summarySpans, lineSpan{start: start, end: len(lines)})
+			}
 			pending = pending[:0]
 			return true
 		}
@@ -747,14 +765,50 @@ func (u *thread) outputLines(lines []string, lang, lead string, width int) []str
 	if lang != "" {
 		lines = highlightCode(strings.Join(lines, "\n"), lang, u.theme)
 	}
+	diff := lang == "" && looksLikeDiff(lines)
 	out := make([]string, 0, len(lines))
 	for _, line := range lines {
-		if lang == "" {
+		switch {
+		case diff:
+			line = u.theme.Fg(diffLineRole(line), cleanText(line))
+		case lang == "":
 			line = u.theme.Fg("dim", cleanText(line))
 		}
 		out = append(out, u.md().mark(lead)+truncateLine(line, room))
 	}
 	return out
+}
+
+// looksLikeDiff reports whether a plain command's output is a unified diff.
+// The hunk header is the reliable sign: a bare leading + or - is common in
+// logs and test tallies, and coloring those would be noise.
+func looksLikeDiff(lines []string) bool {
+	for _, line := range lines {
+		switch {
+		case strings.HasPrefix(line, "diff --git "):
+			return true
+		case strings.HasPrefix(line, "@@ "):
+			return true
+		}
+	}
+	return false
+}
+
+// diffLineRole names the theme role a unified diff line takes: additions in
+// the success colour, removals in the error colour, hunk headers in the
+// accent, and the file headers and context dim.
+func diffLineRole(line string) string {
+	switch {
+	case strings.HasPrefix(line, "+++ "), strings.HasPrefix(line, "--- "):
+		return "dim"
+	case strings.HasPrefix(line, "+"):
+		return "success"
+	case strings.HasPrefix(line, "-"):
+		return "error"
+	case strings.HasPrefix(line, "@@"):
+		return "accent"
+	}
+	return "dim"
 }
 
 // thinkingLines draws a visible thinking run as PiG does: italic in the theme's
