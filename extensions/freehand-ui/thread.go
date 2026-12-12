@@ -125,7 +125,9 @@ func (u *thread) endRun(took time.Duration) {
 	u.running = false
 	u.phase = ""
 	u.activeTool = ""
-	if t := u.currentTurn(); t != nil && (t.HasUser || len(t.Messages) > 0) {
+	// A provisional prompt is a submit whose run has not started yet; the host
+	// reports its user message when it does. Its turn is not this run's.
+	if t := u.currentTurn(); t != nil && !t.Provisional && (t.HasUser || len(t.Messages) > 0) {
 		if took <= 0 {
 			took = time.Since(u.runStart)
 		}
@@ -185,6 +187,14 @@ func (u *thread) addUserLocked(text string) {
 		return
 	}
 	t := u.currentTurn()
+	// A prompt painted on submit holds the turn until the host reports the
+	// message it actually sent: take the real text, expanded @file content and
+	// all, instead of adding a second turn.
+	if t.Provisional && t.HasUser && !t.Done && len(t.Messages) == 0 {
+		t.Prompt, t.Provisional = text, false
+		u.pending = 0
+		return
+	}
 	if t.HasUser && !t.Done && len(t.Messages) == 0 && t.Prompt == text {
 		return
 	}
@@ -199,6 +209,37 @@ func (u *thread) addUserLocked(text string) {
 		t = &u.turns[len(u.turns)-1]
 	}
 	t.Prompt, t.HasUser = text, true
+	u.pending = 0
+}
+
+// submittedPrompt paints the prompt as soon as the editor submits it. The
+// host reports the user message itself only after before_agent_start has run —
+// model setup, extension hooks and context capture — which can take seconds on
+// a slow provider. The turn is provisional until that message arrives and
+// replaces its text, so an expanded prompt still shows what was sent.
+func (u *thread) submittedPrompt(text string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	text = strings.TrimSpace(skillPrompt(visibleUserText(text)))
+	if text == "" {
+		return
+	}
+	t := u.currentTurn()
+	if t.Provisional && t.HasUser && !t.Done && len(t.Messages) == 0 {
+		t.Prompt, u.pending = text, 0
+		return
+	}
+	if t.HasUser || len(t.Messages) > 0 || t.Note != "" {
+		if !t.Done {
+			t.Done = true
+			if t.Took == 0 && u.pending > 0 {
+				t.Took = u.pending
+			}
+		}
+		u.turns = append(u.turns, uiTurn{})
+		t = &u.turns[len(u.turns)-1]
+	}
+	t.Prompt, t.HasUser, t.Provisional = text, true, true
 	u.pending = 0
 }
 

@@ -144,7 +144,14 @@ func Extension() *sdk.Extension {
 		return nil, nil
 	})
 
-	registerPromptArrow(e)
+	registerPromptArrow(e, func(text string) {
+		// A prompt sent while a run is busy is a follow-up the host starts
+		// later; painting it now would put its turn before the run's output.
+		if u := host.get(); u != nil && !u.thread.runningNow() {
+			u.thread.submittedPrompt(text)
+			u.touch()
+		}
+	})
 	registerUIEvents(e, host)
 	return e
 }

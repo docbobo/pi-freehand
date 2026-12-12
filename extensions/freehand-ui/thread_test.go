@@ -35,9 +35,9 @@ func TestSubmittedPromptIsReplacedByTheHostMessage(t *testing.T) {
 	}
 }
 
-// A long before_agent_start is exactly the case the provisional prompt covers:
-// the run starts after the host message, so the turn is already settled.
-func TestSubmittedPromptSurvivesTheRunStart(t *testing.T) {
+// The run can start before the host reports the user message; the provisional
+// prompt still takes the real text rather than adding a turn.
+func TestSubmittedPromptWaitsOutTheRunStart(t *testing.T) {
 	u := newTestThread()
 	u.submittedPrompt("Hi")
 	u.startRun()
@@ -46,7 +46,7 @@ func TestSubmittedPromptSurvivesTheRunStart(t *testing.T) {
 		t.Fatalf("turns = %d, want 1", len(u.turns))
 	}
 	if u.turns[0].Provisional {
-		t.Fatal("the running turn is still provisional")
+		t.Fatal("the turn is still provisional after the host message")
 	}
 	u.endRun(time.Second)
 	if !u.turns[0].Done || u.turns[0].Took != time.Second {
@@ -82,5 +82,25 @@ func TestSubmittedSkillPromptIsReplacedByItsExpansion(t *testing.T) {
 		t.Fatalf("prompt = %q, want the skill line", got)
 	} else if strings.Contains(got, "long guidance") {
 		t.Fatalf("prompt = %q, want the skill's name, not its guidance", got)
+	}
+}
+
+// A run ending while a later submit is still provisional must not finish that
+// turn: its own run starts when the host reports its user message.
+func TestProvisionalTurnSurvivesAnotherRunsEnd(t *testing.T) {
+	u := newTestThread()
+	u.addUser("first")
+	u.startRun()
+	u.submittedPrompt("second")
+	u.endRun(time.Second)
+	if len(u.turns) != 2 {
+		t.Fatalf("turns = %d, want 2", len(u.turns))
+	}
+	if !u.turns[1].Provisional || u.turns[1].Done {
+		t.Fatalf("second turn = %+v, want an unfinished provisional turn", u.turns[1])
+	}
+	u.addUser("second")
+	if len(u.turns) != 2 || u.turns[1].Prompt != "second" || u.turns[1].Provisional {
+		t.Fatalf("turns = %+v, want the host message to settle the second turn", u.turns)
 	}
 }
