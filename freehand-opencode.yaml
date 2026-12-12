@@ -9,6 +9,6 @@ release:
 
 extensions:
   - name: gc-hooks
-    origins: [local:./.pig/extensions/gc-hooks]
+    origins: [local:./vendor/extensions/gc-hooks]
   - name: opencode-console
-    origins: [local:./.pig/extensions/opencode-console]
+    origins: [local:./vendor/extensions/opencode-console]

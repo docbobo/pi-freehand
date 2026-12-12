@@ -68,7 +68,7 @@ sync:
 	@scripts/sync-extensions.sh
 
 test:
-	@scripts/test.sh
+	@PIG_SOURCE_ROOT="$(PIG_SOURCE_ROOT)" scripts/test.sh
 
 clean:
 	rm -f $(addprefix pig-,$(PIGLETS)) $(addprefix pig-,$(addsuffix .sha256,$(PIGLETS)))

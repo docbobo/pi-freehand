@@ -8,8 +8,8 @@ question, not by habit. Never use `grep`/`fgrep`; use `rg` for text.
 | "Which extension owns this behaviour?" | the extensions table below |
 | "Where does this word/string/file live?" | `rg` |
 | "What is this file called?" | `fd` |
-| "What is the tree shape to depth N?" | `fd -H -d N -E .git`, not `find` |
-| "What is in this directory, with sizes and modes?" | `ls -la` (or `fd -H -d 1 -x ls -ld`) |
+| "What is the tree shape to depth N?" | `fd -d N -E .git`, not `find` |
+| "What is in this directory, with sizes and modes?" | `ls -la` (or `fd -d 1 -x ls -ld`) |
 | "Every place this field is read or written?" | `semgrep` |
 | "Which branches/guards touch this condition?" | `semgrep` |
 | "Only inside this function/type, and not in tests?" | `semgrep` |
@@ -21,30 +21,32 @@ question, not by habit. Never use `grep`/`fgrep`; use `rg` for text.
 
 ## The extensions
 
-Five Go extensions live under `.pig/extensions/`, each its own module with the
-conventional `func Extension() *sdk.Extension` factory. Start here before
-searching the tree.
+Five Go extensions live in this rig, each its own module with the conventional
+`func Extension() *sdk.Extension` factory. Two are authored here, under
+`extensions/`; three are vendored copies under `vendor/extensions/`. Start here
+before searching the tree.
 
-| Extension | What it provides | Loaded by |
-| --- | --- | --- |
-| `freehand` | The rig's purpose: forced FreeHand prompt, `bash` tool, editable transcript, footer, and the full-screen tree UI. `ui.go` is the large one (~3,000 lines); the README's Files table maps the rest. | every Piglet, and plain `pig` |
-| `prompt-arrow` | The `› ` prompt gutter with aligned continuation lines, the empty-prompt placeholder, and `@` file completion. | all Piglets, via `freehand-base` |
-| `tokyo-night` | Embeds the four Tokyo Night theme JSONs, installs missing ones under `<config>/agent/themes/`, restores the selected variant, and adds `/tokyo-night`. The four themes are also declared as resources in `freehand-base.yaml`. | all Piglets, via `freehand-base` |
-| `gc-hooks` | Native port of Gas City's `gc-hooks.js`, hook for hook: prime, handoff, injected nudges and unread mail, plus transcript mirroring. | `freehand-gc`, `freehand-opencode` |
-| `opencode-console` | Connects an OpenCode workspace: model catalogs, instructions, skills, remote MCP servers, policy checks, console watches, and `/opencode-console`. | `freehand-opencode` |
+| Extension | Where | What it provides | Loaded by |
+| --- | --- | --- | --- |
+| `freehand` | `extensions/freehand` | The rig's purpose: forced FreeHand prompt, `bash` tool, editable transcript, footer, and the full-screen tree UI. `ui.go` is the large one (~3,000 lines); the README's Files table maps the rest. | every Piglet, and plain `pig` |
+| `prompt-arrow` | `extensions/prompt-arrow` | The `› ` prompt gutter with aligned continuation lines, the empty-prompt placeholder, and `@` file completion. | all Piglets, via `freehand-base` |
+| `tokyo-night` | `vendor/extensions/tokyo-night` | Embeds the four Tokyo Night theme JSONs, installs missing ones under `<config>/agent/themes/`, restores the selected variant, and adds `/tokyo-night`. The four themes are also declared as resources in `freehand-base.yaml`. | all Piglets, via `freehand-base` |
+| `gc-hooks` | `vendor/extensions/gc-hooks` | Native port of Gas City's `gc-hooks.js`, hook for hook: prime, handoff, injected nudges and unread mail, plus transcript mirroring. | `freehand-gc`, `freehand-opencode` |
+| `opencode-console` | `vendor/extensions/opencode-console` | Connects an OpenCode workspace: model catalogs, instructions, skills, remote MCP servers, policy checks, console watches, and `/opencode-console`. | `freehand-opencode` |
 
 `codemode` also appears in `freehand-base.yaml`, but it ships with PiG and has
 no directory here.
 
-Only `freehand` is authored in this rig. The other four are copies:
-`prompt-arrow`, `tokyo-night` and `opencode-console` from `../pig-extensions/`,
-and `gc-hooks` from `../gc-hooks/.pig/extensions/gc-hooks`. Edit them in their
-source rig and run `make sync`; changes made under `.pig/extensions/` are
-overwritten. `make test` runs every module's tests against the SDK staged by
-the running `pig`.
+`freehand` and `prompt-arrow` are authored in this rig. The other three are
+copies: `tokyo-night` and `opencode-console` from `../pig-extensions/`, and
+`gc-hooks` from `../gc-hooks/.pig/extensions/gc-hooks`. Edit a copy in its
+source rig and run `make sync`; anything under `vendor/extensions/` is
+overwritten wholesale. `make test` runs every module's tests against the SDK
+of the PiG checkout at `PIG_SOURCE_ROOT`, falling back to the staged SDK of the
+running `pig`.
 
 The FreeHand prompt exists twice: `.pig/freehand/prompt.md` (what a Piglet
-reads at runtime) and `.pig/extensions/freehand/assets/prompt.md` (embedded so
+reads at runtime) and `extensions/freehand/assets/prompt.md` (embedded so
 a standalone Binary still has it). Keep the two byte-identical.
 
 ## `rg` — discovery and free text
@@ -54,26 +56,25 @@ material with no AST: Markdown, YAML, JSON, README tables, error strings,
 generated files, `.git` history via `git log -S`.
 
 - Exclude tests early: `--glob '!*_test.go'`.
-- `rg` skips hidden and git-ignored paths during traversal. `.pig/` is hidden
-  but tracked, not ignored (`git check-ignore .pig/settings.json` exits 1), so
-  the flag it needs is `--hidden`, not `--no-ignore`. In this tree `rg -l
-  freehand .` finds 8 files; `rg -l --hidden freehand .` finds 25. Naming the
-  hidden path explicitly also works: `rg pattern .pig` searches it. `-u`
-  covers hidden and ignored together.
-- A "no matches" answer from `rg` may mean "not searched". If a search looks
-  suspiciously thin, rerun with `--hidden` before believing it.
+- `rg` skips hidden and git-ignored paths during traversal. The code lives in
+  the visible `extensions/` and `vendor/` trees, so a plain `rg` finds it. What
+  `rg` misses is the rig's configuration under `.pig/`. Naming that path
+  explicitly works (`rg pattern .pig`), and so does `--hidden` — not
+  `--no-ignore`, since `.pig/` is hidden but tracked (`git check-ignore
+  .pig/settings.json` exits 1, so `.pig/sessions/` is ignored on its own). In
+  this tree `rg -l freehand .` finds 22 files and `rg -l --hidden freehand .`
+  finds 27; the five extra are `.pig/` config and docs.
 
 ## `fd` — names and tree shape
 
 `fd` is the default for "what is this called" and "what is the shape of this
-tree". It hides hidden paths by default, as `rg` does — and most of this rig
-lives under `.pig/`, so an unqualified `fd -e go` returns **nothing** here
-while `fd -H -e go` returns the extension tree. Pass `-H` unless you
-deliberately mean to skip `.pig`.
+tree". It hides hidden paths by default, as `rg` does, so an unqualified
+`fd -e go` finds all 24 extension Go files and skips only the config under
+`.pig/`. Add `-H` when the config matters.
 
-- `fd -H -d 2 -E .git` replaces `find . -maxdepth 2 -not -path './.git*'`.
+- `fd -d 2 -E .git` replaces `find . -maxdepth 2 -not -path './.git*'`.
 - `fd` prints names only, never metadata. For sizes, modes and mtimes use
-  `ls -la`; for a whole level in one shot, `fd -H -d 1 -x ls -ld`.
+  `ls -la`; for a whole level in one shot, `fd -d 1 -x ls -ld`.
 - Keep `find` for expressions `fd` cannot express: `-newer`, `-perm`,
   `-empty`, and compound `-and`/`-or` predicates.
 

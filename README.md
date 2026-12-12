@@ -17,7 +17,7 @@ pig --piglet ./freehand.yaml --approve          # neither
 Without the Piglet, load only the extension:
 
 ```sh
-pig -ne --approve -e .pig/extensions/freehand
+pig -ne --approve -e extensions/freehand
 ```
 
 `-ne` keeps the globally configured extensions out of the run. The extension
@@ -25,37 +25,48 @@ gives the model FreeHand's prompt, its `bash` tool, `codemode` over that tool,
 its editable transcript and FreeHand's full-screen tree UI, and hides everything
 else.
 
-Plain `pig` in this folder also picks up the project extension, but it loads the
-other installed extensions too — and one of them may register a tool named
-`bash`, which PiG reports as a conflict. Use `-ne` for a clean FreeHand.
+PiG only discovers extensions under `.pig/extensions/` by itself, and that
+directory is reserved for config here, so a plain `pig` in this folder gets
+none of them. Naming `-e extensions/freehand` is the way in. Without `-ne` the
+globally installed extensions load too, and one of them may register a tool
+named `bash`, which PiG reports as a conflict. Use `-ne` for a clean FreeHand.
 
 For a non-interactive run:
 
 ```sh
-pig -ne --approve -e .pig/extensions/freehand -p "Your prompt"
+pig -ne --approve -e extensions/freehand -p "Your prompt"
 ```
+
+## Layout
+
+The extensions authored in this rig live in the visible `extensions/` tree, so
+ordinary `rg` and `fd` find them. Three extensions are vendored copies kept in
+`vendor/extensions/`; `make sync` overwrites them from their source rigs. The
+hidden `.pig/` directory holds only the rig's configuration: `settings.json`,
+the theme, and the runtime prompt.
 
 ## Files
 
 | File | What it does |
 |---|---|
 | `.pig/freehand/prompt.md` | FreeHand's prompt, word for word, with its two runtime placeholders resolved |
-| `.pig/extensions/freehand/extension.go` | system prompt override, context/turn events, meter, revert |
-| `.pig/extensions/freehand/transcript.go` | the editable JSONL transcript, message construction, repair |
-| `.pig/extensions/freehand/bash_tool.go` | FreeHand's `bash`: 120 s default, detached-job hint, middle truncation |
-| `.pig/extensions/freehand/footer.go` | FreeHand's one-line footer: model and effort, busy hint, context bar, cost; the context figure matches the meter and carries `≈` after an edit estimate |
-| `.pig/extensions/freehand/ui.go` | the full-screen FreeHand UI: shaded messages, Markdown replies, folded shell runs with failure tails, turn receipts and the live activity line; it leaves PiG's editor and footer in place and takes PageUp/PageDown and Ctrl+O |
-| `.pig/extensions/freehand/ui_test.go` | tests for command classification, summaries, wrapping, scrolling and transcript loading |
+| `extensions/freehand/extension.go` | system prompt override, context/turn events, meter, revert |
+| `extensions/freehand/transcript.go` | the editable JSONL transcript, message construction, repair |
+| `extensions/freehand/bash_tool.go` | FreeHand's `bash`: 120 s default, detached-job hint, middle truncation |
+| `extensions/freehand/footer.go` | FreeHand's one-line footer: model and effort, busy hint, context bar, cost; the context figure matches the meter and carries `≈` after an edit estimate |
+| `extensions/freehand/ui.go` | the full-screen FreeHand UI: shaded messages, Markdown replies, folded shell runs with failure tails, turn receipts and the live activity line; it leaves PiG's editor and footer in place and takes PageUp/PageDown and Ctrl+O |
+| `extensions/freehand/ui_test.go` | tests for command classification, summaries, wrapping, scrolling and transcript loading |
 | `.pig/settings.json` | `defaultTools: ["bash"]`, compaction off, theme `freehand` |
 | `.pig/themes/freehand.json` | the rig theme: Tokyo Night's hues with brighter ink, a readable dim, and a wider gap between text and accent |
 | `.pig/freehand/config.json` | optional: `bash_timeout_s` (default 120), `tool_output_max_chars` (default 40000) |
-| `scripts/test.sh` | runs the Go tests of every extension that has them against the SDK staged by `pig` |
-| `scripts/sync-extensions.sh` | re-copies `../pig-extensions/{prompt-arrow,tokyo-night,opencode-console}` and `../gc-hooks/.pig/extensions/gc-hooks` into `.pig/extensions/`, then validates the Piglets |
+| `scripts/test.sh` | runs the Go tests of every extension that has them against the PiG checkout's SDK, falling back to the SDK staged by `pig` |
+| `scripts/sync-extensions.sh` | re-copies `../pig-extensions/{tokyo-night,opencode-console}` and `../gc-hooks/.pig/extensions/gc-hooks` into `vendor/extensions/`, then validates the Piglets |
+| `vendor/README.md` | which vendored extension comes from which source rig, and why edits there are lost |
 | `scripts/patch-pig.sh` | applies the two PiG patches below to `PIG_SOURCE_ROOT` idempotently |
 | `patches/pig-native-selector-prompts.patch` | makes PiG native editor-slot selectors report `ui_prompt_start`/`ui_prompt_end` |
 | `patches/pig-session-replacement-from-editor.patch` | lets `/new`, `/resume`, `/fork` and `/clone` typed into the delegated prompt return the editor host call that runs them |
-| `.pig/extensions/gc-hooks/` | native port of Gas City's `.pi/extensions/gc-hooks.js` |
-| `.pig/extensions/opencode-console/` | native port of OpenCode Console |
+| `vendor/extensions/gc-hooks/` | native port of Gas City's `.pi/extensions/gc-hooks.js` |
+| `vendor/extensions/opencode-console/` | native port of OpenCode Console |
 | `freehand-base.yaml` | shared source: prompt, `bash` plus a `codemode` scope entry over it, no discovery, Tokyo Night themes |
 | `freehand.yaml` | `freehand-base` with no provider hook; the plain FreeHand binary |
 | `freehand-gc.yaml` | `freehand-base` plus `gc-hooks`; the Gas City binary |
@@ -381,8 +392,8 @@ of that Piglet.
 
 ## gc-hooks
 
-The port is maintained in the sibling `../gc-hooks` rig and copied in by
-`scripts/sync-extensions.sh`. `.pig/extensions/gc-hooks` is a native port of
+The port is maintained in the sibling `../gc-hooks` rig and copied into
+`vendor/extensions/gc-hooks` by `scripts/sync-extensions.sh`. It is a native port of
 Gas City's Pi extension
 `../../.pi/extensions/gc-hooks.js` (ported from sha256
 `33ff458e218c91d259d7f3d9f4be579df7b22803491daf0df9b85dd621ff6f61`,
@@ -412,9 +423,9 @@ Failures are logged to stderr and never fail the hook.
 Run it with the `freehand-gc` Piglet, or alongside anything else with `-e`:
 
 ```sh
-pig -ne --approve -e .pig/extensions/gc-hooks   # hooks only
+pig -ne --approve -e vendor/extensions/gc-hooks   # hooks only
 pig --piglet ./freehand-gc.yaml --approve       # Freehand rig + hooks
-pig -ne --approve -e .pig/extensions/gc-hooks -p "..."
+pig -ne --approve -e vendor/extensions/gc-hooks -p "..."
 ```
 
 Unlike the JS file it is not managed by `gc hooks install`, so a `gc` upgrade

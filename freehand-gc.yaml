@@ -9,4 +9,4 @@ release:
 
 extensions:
   - name: gc-hooks
-    origins: [local:./.pig/extensions/gc-hooks]
+    origins: [local:./vendor/extensions/gc-hooks]

@@ -503,7 +503,7 @@ func TestCleanTextDropsTerminalControls(t *testing.T) {
 // line once asked for "shell") would only show up when a real palette is
 // loaded, which a unit test otherwise lacks.
 func TestThemeTokensExistInTheme(t *testing.T) {
-	data, err := os.ReadFile("../../themes/freehand.json")
+	data, err := os.ReadFile(rigPath(t, ".pig", "themes", "freehand.json"))
 	if err != nil {
 		t.Fatalf("reading the rig theme: %v", err)
 	}
