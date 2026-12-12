@@ -195,3 +195,15 @@ return results.map((text, i) => ({
 
 The saving is turns: five searches in one script cost one turn and one result,
 where five separate calls cost five.
+
+## No ad-hoc Python
+
+A turn's own data wrangling — parsing `gh` or `gc` JSON, filtering a tool's
+output, joining results from several calls — belongs in a `codemode` script,
+not a `python3 -c` one-liner or a `python3 - <<'PY'` heredoc inside `bash`.
+
+- A single field is `jq -r '.field'`.
+- A loop, a join, or a filter across results is one `codemode` script that
+  calls the tools and returns only what it prints.
+- Python belongs only in checked-in scripts and tests where it is already the
+  language. Do not add a new Python file or heredoc for work that runs once.
