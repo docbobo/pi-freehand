@@ -179,14 +179,17 @@ other subcommand, and `git grep` stays a search. The GitHub CLI (`gh`) takes
 the GitHub mark (``). Ordinary command and script
 output stays out of the transcript. Thinking blocks follow PiG's
 `hideThinkingBlock` setting: shown in the thread's italic thinking tone when it
-is false, hidden when it is true, and Ctrl+T flips both together. A failed
-command adds `· N failed` and shows the command, how it ended, and the last
-eight lines of its output; a failed script does the same, with its `Script
-error:` tail. Ctrl+O walks four modes — the folded summary, the first line of
-each command, every command and script whole without its output, then every
-command and script whole with its output — and shift+Ctrl+O walks them back;
-each step flashes what it shows. A terminal that cannot tell shift+Ctrl+O from
-Ctrl+O (no Kitty keyboard protocol) sends the same byte, so back becomes
+is false, hidden when it is true, and Ctrl+T flips both together. While a
+command or script is still running, the folded summary keeps its row underneath
+— the command, its clock, its timeout and `running` — without the streamed
+output tail. A failed command adds `· N failed` and shows the command, how it
+ended, and the last eight lines of its output; a failed script does the same,
+with its `Script error:` tail. Ctrl+O walks four modes — the folded summary,
+the first line of each command, every command and script whole without its
+output, then every command and script whole with its output — and shift+Ctrl+O
+walks them back; each step flashes what it shows. A terminal that cannot tell
+shift+Ctrl+O from Ctrl+O (no Kitty keyboard protocol) sends the same byte, so
+back becomes
 forward there. The
 first mode gives each command one row: its first line, a `+N lines` count, and
 glyph-first metadata — a timer for how long it ran, a stopped timer for its

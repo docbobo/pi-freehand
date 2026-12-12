@@ -784,6 +784,7 @@ func (u *thread) summaryLine(pending []uiBlock, width int) []string {
 	others := make([]uiBlock, 0, 2)
 	active := false
 	failed := make([]uiBlock, 0, 2)
+	running := make([]uiBlock, 0, 2)
 	for _, call := range pending {
 		switch call.Name {
 		case "bash":
@@ -802,6 +803,9 @@ func (u *thread) summaryLine(pending []uiBlock, width int) []string {
 		if !st.Done {
 			active = true
 		}
+		if isCommandTool(call.Name) && !st.Done && !st.Started.IsZero() {
+			running = append(running, call)
+		}
 		if isCommandTool(call.Name) && st.failed() {
 			failed = append(failed, call)
 		}
@@ -819,6 +823,11 @@ func (u *thread) summaryLine(pending []uiBlock, width int) []string {
 			styled += u.theme.Fg("error", " · "+itoa(len(failed))+" failed")
 		}
 		out = append(out, u.md().wrapStyled(uiBranch, u.theme.Fg("borderMuted", uiPipe), styled, width)...)
+	}
+	if u.detail == detailFolded {
+		for _, call := range running {
+			out = append(out, u.runningCommandDetail(call, width)...)
+		}
 	}
 	for _, call := range others {
 		out = append(out, u.otherToolDetail(call, width)...)
@@ -897,6 +906,18 @@ func (u *thread) otherToolDetail(call uiBlock, width int) []string {
 // output mode adds the response. Until the output mode draws the whole response,
 // the last three lines of what the command has written stay under it.
 func (u *thread) commandDetail(call uiBlock, failed bool, mode uiDetail, width int) []string {
+	return u.commandDetailRows(call, failed, mode, width, true)
+}
+
+// runningCommandDetail draws the command under way under the folded summary:
+// one command row with its clock, timeout, cwd and "running", without the tail
+// of output that the expanded modes show. The summary is often the only thing
+// on screen, so this is where the task itself has to be named.
+func (u *thread) runningCommandDetail(call uiBlock, width int) []string {
+	return u.commandDetailRows(call, false, detailFolded, width, false)
+}
+
+func (u *thread) commandDetailRows(call uiBlock, failed bool, mode uiDetail, width int, withTail bool) []string {
 	st := u.tools[call.ID]
 	if st.Name == "" {
 		st.Name = call.Name
@@ -996,7 +1017,7 @@ func (u *thread) commandDetail(call uiBlock, failed bool, mode uiDetail, width i
 	// thread shows what it is doing without expanding the run. Once it ends,
 	// the output belongs to the modes that draw it: the fold hides it and the
 	// output mode shows all of it.
-	if !failed && !st.Done {
+	if withTail && !failed && !st.Done {
 		out = append(out, u.outputLines(st.tail(3), "", textLead, width)...)
 	}
 	if failed || mode == detailOutput {

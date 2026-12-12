@@ -164,6 +164,77 @@ func TestActivityLineDoesNotRepeatTheRunningCommand(t *testing.T) {
 	}
 }
 
+// The folded run keeps its summary, but names what is actually running under
+// it: one row per live command, with its clock, timeout and status, and no
+// streamed output tail that would make the fold noisy.
+func TestFoldedSummaryShowsRunningCommands(t *testing.T) {
+	u := newUIState()
+	u.detail = detailFolded
+	u.toolStart("watch", "bash", "gh run watch 49026338677 --exit-status --interval 15 2>&1 | tail -25", "", 15*60, true)
+	u.toolStart("report", "bash", "python3 report.py", "", 0, false)
+	st := u.tools["watch"]
+	st.Started = time.Now().Add(-2*time.Minute - 18*time.Second)
+	u.tools["watch"] = st
+	u.toolUpdate("watch", "streamed output that the fold should not show")
+
+	calls := []uiBlock{
+		{Kind: "toolCall", ID: "watch", Name: "bash", Args: map[string]any{"command": "gh run watch 49026338677 --exit-status --interval 15 2>&1 | tail -25"}},
+		{Kind: "toolCall", ID: "report", Name: "bash", Args: map[string]any{"command": "python3 report.py"}},
+	}
+	lines := u.summaryLine(calls, 120)
+	plain := make([]string, len(lines))
+	for i, line := range lines {
+		plain[i] = stripANSI(line)
+	}
+	if len(plain) != 3 {
+		t.Fatalf("folded summary = %d rows, want the summary and two running tasks:\n%s", len(plain), strings.Join(plain, "\n"))
+	}
+	if !strings.Contains(plain[0], "Running 2 shell commands…") {
+		t.Errorf("summary = %q, want the live run count", plain[0])
+	}
+	for _, want := range []string{"gh run watch 49026338677", "2m 18s", "15m 00s", "running"} {
+		if !strings.Contains(plain[1], want) {
+			t.Errorf("running task lost %q:\n%s", want, strings.Join(plain, "\n"))
+		}
+	}
+	if strings.Contains(strings.Join(plain, "\n"), "streamed output") {
+		t.Errorf("folded summary showed the running output tail:\n%s", strings.Join(plain, "\n"))
+	}
+	if !strings.Contains(plain[2], "python3 report.py") {
+		t.Errorf("second running task lost its command:\n%s", strings.Join(plain, "\n"))
+	}
+}
+
+// A command that has ended is named only by the folded summary's count, not
+// by a task row under it.
+func TestFoldedSummaryDoesNotShowFinishedCommands(t *testing.T) {
+	u := newUIState()
+	u.detail = detailFolded
+	u.toolStart("report", "bash", "python3 report.py", "", 0, false)
+	u.toolEnd("report", false, time.Second, "[exit 0, 1.0s]")
+
+	call := uiBlock{Kind: "toolCall", ID: "report", Name: "bash", Args: map[string]any{"command": "python3 report.py"}}
+	lines := u.summaryLine([]uiBlock{call}, 100)
+	got := stripANSI(strings.Join(lines, "\n"))
+	if strings.Contains(got, "python3 report.py") {
+		t.Errorf("folded summary showed a finished command as a task:\n%s", got)
+	}
+}
+
+// The expanded modes already draw every command row; the running task must not
+// be repeated above them.
+func TestExpandedSummaryDoesNotRepeatRunningCommand(t *testing.T) {
+	u := newUIState()
+	u.detail = detailFirst
+	u.toolStart("report", "bash", "python3 report.py", "", 0, false)
+
+	call := uiBlock{Kind: "toolCall", ID: "report", Name: "bash", Args: map[string]any{"command": "python3 report.py"}}
+	got := stripANSI(strings.Join(u.summaryLine([]uiBlock{call}, 100), "\n"))
+	if n := strings.Count(got, "python3 report.py"); n != 1 {
+		t.Errorf("expanded summary names the command %d times, want once:\n%s", n, got)
+	}
+}
+
 func TestCommandDetailPreviewsOnlyTheRunningOutput(t *testing.T) {
 	u := newUIState()
 	u.toolStart("t", "bash", "python3 report.py", "", 0, false)
