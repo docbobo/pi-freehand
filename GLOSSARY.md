@@ -1,4 +1,4 @@
-# pi-freehand
+# pig-freehand
 
 FreeHand's harness and its terminal face, rebuilt as a PiG Piglet.
 
