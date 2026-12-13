@@ -86,6 +86,21 @@ on its `binary:` line, and that file is what you run — `pig --piglet` does not
 launch a pulled Binary. `pig piglet update freehand-gc` moves to a later release
 of that Piglet.
 
+Releases published after the repository rename to `pig-freehand` carry that
+name in their signed index. PiG pins the repository an installed Piglet came
+from, so an install of 0.1.17 or earlier refuses them as a repository change.
+Remove the installed Piglet once and pull again; fresh installs need no extra
+step, and later releases stay on the new name:
+
+```sh
+pig piglet remove freehand-gc
+pig piglet pull "github:$OWNER/$REPO/freehand-gc@0.1.18"
+```
+
+If `remove` cannot run because another Piglet's inventory record is incomplete,
+delete `<config>/artifacts/piglets/freehand-gc/current` and pull; the pull
+rewrites it.
+
 ## Run from source
 
 As a Piglet (from this folder):
@@ -548,6 +563,21 @@ variants. `pull` selects the host's target; pass `--target linux/amd64` or
 on its `binary:` line, and that file is what you run — `pig --piglet` does not
 launch a pulled Binary. `pig piglet update freehand-gc` moves to a later release
 of that Piglet.
+
+Releases published after the repository rename to `pig-freehand` carry that
+name in their signed index. PiG pins the repository an installed Piglet came
+from, so an install of 0.1.17 or earlier refuses them as a repository change.
+Remove the installed Piglet once and pull again; fresh installs need no extra
+step, and later releases stay on the new name:
+
+```sh
+pig piglet remove freehand-gc
+pig piglet pull "github:$OWNER/$REPO/freehand-gc@0.1.18"
+```
+
+If `remove` cannot run because another Piglet's inventory record is incomplete,
+delete `<config>/artifacts/piglets/freehand-gc/current` and pull; the pull
+rewrites it.
 
 ## Checked
 
