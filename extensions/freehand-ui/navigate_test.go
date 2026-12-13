@@ -53,6 +53,43 @@ func TestScrollbarAppearsOnlyWhenTheThreadOverflows(t *testing.T) {
 	}
 }
 
+// The scrollbar must not be painted over the thread's last column: doing so
+// hid the last character of every wrapped line. The body shows the thread as
+// laid out at the width left beside the track.
+func TestScrollbarDoesNotCoverTheThread(t *testing.T) {
+	u := newUIState()
+	u.width, u.height = 80, 20
+	u.dock.rows = 4
+	u.turns = nil
+	for i := 0; i < 4; i++ {
+		u.turns = append(u.turns, uiTurn{HasUser: true, Prompt: strings.Repeat("x", 300), Done: true})
+	}
+	// A long word gives the wrapper no spaces to break on, so the last line
+	// of the width-80 layout and the width-79 layout differ.
+	u.turns = append(u.turns, uiTurn{HasUser: true, Prompt: strings.Repeat("a", 300), Done: true})
+	body := u.render(80, 20)
+	if u.frame.maxScroll == 0 {
+		t.Fatal("thread did not overflow; there is no scrollbar to test")
+	}
+	laid := u.conversationLines(78)
+	for i, row := range body {
+		plain := stripANSI(row)
+		if got := sdktui.VisibleWidth(plain); got != 80 {
+			t.Fatalf("row %d is %d cells, want 80: %q", i, got, plain)
+		}
+		runes := []rune(plain)
+		if len(runes) < 2 || runes[len(runes)-2] != ' ' || (runes[len(runes)-1] != '│' && runes[len(runes)-1] != '┃') {
+			t.Fatalf("row %d is not text, a blank column and the track: %q", i, plain)
+		}
+		text := strings.TrimRight(strings.TrimSuffix(strings.TrimSuffix(plain, "┃"), "│"), " ")
+		got := strings.TrimRight(text, " ")
+		want := strings.TrimRight(stripANSI(laid[u.frame.start+i]), " ")
+		if got != want {
+			t.Fatalf("row %d shows %q, but at 78 columns the thread lays out as %q", i, got, want)
+		}
+	}
+}
+
 func TestClickOnAFoldedSummaryCyclesDetailAndKeepsTheView(t *testing.T) {
 	u := newUIState()
 	u.width, u.height = 80, 20

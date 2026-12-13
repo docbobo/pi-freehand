@@ -267,7 +267,6 @@ func (m markdownRenderer) markdownBlock(first, rest, text string, width int, pro
 			continue
 		}
 		if i+1 < len(raw) && isTableRow(line) && isTableSeparator(raw[i+1]) {
-			tableStart := i
 			header := splitTableRow(line)
 			aligns := tableAlignments(raw[i+1])
 			rows := [][]string{}
@@ -284,10 +283,9 @@ func (m markdownRenderer) markdownBlock(first, rest, text string, width int, pro
 			}
 			table := m.markdownTable(mark+pad, rest+pad, header, aligns, rows, width)
 			if len(table) == 0 {
-				// Too narrow for borders: keep the rows rather than dropping them.
-				for _, rawLine := range raw[tableStart : i+1] {
-					out = append(out, m.wrapStyled(mark+pad, rest+pad, m.inline(rawLine), width)...)
-				}
+				// Too narrow for a readable grid: lay the rows out as wrapped
+				// header/value blocks rather than dropping what the cells say.
+				out = append(out, m.stackedTable(mark+pad, rest+pad, header, rows, width)...)
 			} else {
 				out = append(out, table...)
 			}
@@ -417,7 +415,9 @@ func tableAlignments(line string) []int {
 
 // markdownTable draws a pipe table with FreeHand's thread marks. Columns are
 // sized to their widest cell, then the widest columns shrink until the table
-// fits the available width.
+// fits the available width. Cells wrap onto further rows rather than lose
+// text; a table that would give a column less than minTableColumn returns nil,
+// and the caller stacks its rows instead.
 func (m markdownRenderer) markdownTable(first, rest string, header []string, aligns []int, rows [][]string, width int) []string {
 	cols := len(header)
 	for _, row := range rows {
@@ -461,6 +461,7 @@ func (m markdownRenderer) markdownTable(first, rest string, header []string, ali
 			}
 		}
 	}
+	desired := append([]int(nil), widths...)
 	total := 0
 	for _, w := range widths {
 		total += w
@@ -482,8 +483,13 @@ func (m markdownRenderer) markdownTable(first, rest string, header []string, ali
 		if widths[i] < 1 {
 			widths[i] = 1
 		}
+		if widths[i] < desired[i] && widths[i] < minTableColumn {
+			return nil
+		}
 	}
 
+	// pad lays one wrapped segment in its column. Wrapping keeps each segment
+	// within its column, so the truncation is a last-resort guard only.
 	pad := func(text string, width, align int) string {
 		gap := width - sdktui.VisibleWidth(text)
 		if gap < 0 {
@@ -537,19 +543,91 @@ func (m markdownRenderer) markdownTable(first, rest string, header []string, ali
 		return b.String()
 	}
 
+	// draw lays one logical row over as many physical rows as its tallest
+	// wrapped cell needs.
+	draw := func(cells []string, style func(string) string) []string {
+		wrapped := make([][]string, cols)
+		height := 1
+		for i := 0; i < cols; i++ {
+			if i < len(cells) && cells[i] != "" {
+				wrapped[i] = sdktui.WrapTextWithAnsi(cells[i], widths[i])
+			}
+			height = max(height, len(wrapped[i]))
+		}
+		out := make([]string, 0, height)
+		for k := 0; k < height; k++ {
+			row := make([]string, cols)
+			for i := range row {
+				if k < len(wrapped[i]) {
+					row[i] = wrapped[i][k]
+				}
+			}
+			out = append(out, m.mark(rest)+line(row, style))
+		}
+		return out
+	}
+
 	headerStyle := func(text string) string { return m.theme.Fg("mdHeading", text) }
 	bodyStyle := func(text string) string { return text }
 	out := []string{
 		m.mark(first) + edge("╭", "┬", "╮"),
-		m.mark(rest) + line(headerCells, headerStyle),
-		m.mark(rest) + edge("├", "┼", "┤"),
 	}
+	out = append(out, draw(headerCells, headerStyle)...)
+	out = append(out, m.mark(rest)+edge("├", "┼", "┤"))
 	for _, row := range bodyCells {
-		out = append(out, m.mark(rest)+line(row, bodyStyle))
+		out = append(out, draw(row, bodyStyle)...)
 	}
 	out = append(out, m.mark(rest)+edge("╰", "┴", "╯"))
 	return out
 }
+
+// stackedTable draws a table too narrow to read as a grid: one
+// "Header: value" line per column, each wrapped at width. Rows are separated
+// by a blank line. Every character a cell holds is kept.
+func (m markdownRenderer) stackedTable(first, rest string, header []string, rows [][]string, width int) []string {
+	out := make([]string, 0, len(rows)*(len(header)+1))
+	started := false
+	emit := func(text string) {
+		head := rest
+		if !started {
+			head = first
+			started = true
+		}
+		out = append(out, m.wrapStyled(head, rest, text, width)...)
+	}
+	if len(rows) == 0 {
+		for _, cell := range header {
+			if styled := m.inline(cell); strings.TrimSpace(stripANSI(styled)) != "" {
+				emit(styled)
+			}
+		}
+	}
+	for r, row := range rows {
+		if r > 0 {
+			out = append(out, m.mark(rest))
+		}
+		for i, cell := range row {
+			styled := m.inline(cell)
+			if strings.TrimSpace(stripANSI(styled)) == "" {
+				continue
+			}
+			if i < len(header) && strings.TrimSpace(header[i]) != "" {
+				emit(m.inline(header[i]) + ": " + styled)
+			} else {
+				emit(styled)
+			}
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, m.mark(rest))
+	}
+	return out
+}
+
+// minTableColumn is the narrowest a column may be squeezed before a table is
+// stacked instead. Wrapping keeps every character, but below this the grid
+// reads as vertical slivers.
+const minTableColumn = 8
 
 // headingLevel is the ATX heading level of a trimmed line, 0 when it is not a
 // heading. The hashes must be followed by a space or the end of the line, as

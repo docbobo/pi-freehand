@@ -247,9 +247,10 @@ PageUp/PageDown for scrolling, Alt+Up/Down to jump to the previous or next
 prompt and Alt+End to the last one, Ctrl+O / shift+Ctrl+O for the command detail
 modes and Ctrl+T for thinking visibility, and otherwise stays out of the way.
 When the thread overflows the view, a one-column scrollbar sits on its right
-edge; a click on it moves the view, and a click on a folded run summary walks
-the detail modes without moving the reader's place. The overlay takes no other
-mouse input.
+edge with a blank column between the track and the text, and the thread lays
+out two columns narrower while it is shown; a click on it moves the view, and
+a click on a folded run summary walks the detail modes without moving the
+reader's place. The overlay takes no other mouse input.
 
 On quit, FreeHand writes its own thread to the restored terminal from
 `session_shutdown`, through `/dev/tty` (or `CONOUT$`) so it precedes PiG's

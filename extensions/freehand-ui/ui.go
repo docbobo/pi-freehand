@@ -1074,13 +1074,28 @@ func (u *uiState) renderBody(width, height int) []string {
 		height = 24
 	}
 	u.width, u.height = width, height
-	lines := u.conversationLines(width)
-	scroll := u.scroll
-
 	bodyHeight := height - u.dock.rows
 	if bodyHeight < 1 {
 		bodyHeight = 1
 	}
+	// While the thread overflows, the last column holds the scrollbar and the
+	// one before it stays blank, so lay the transcript out without either:
+	// drawing it at the full width and then painting the track over it hid the
+	// last character of every wrapped line. maxScroll from the previous frame
+	// picks the width on all but the frame where overflow starts or stops.
+	contentWidth := width
+	if u.maxScroll > 0 && width >= 10 {
+		contentWidth = width - scrollbarColumns
+	}
+	lines := u.conversationLines(contentWidth)
+	if contentWidth == width && len(lines) > bodyHeight && width >= 10 {
+		contentWidth = width - scrollbarColumns
+		lines = u.conversationLines(contentWidth)
+	} else if contentWidth != width && len(lines) <= bodyHeight {
+		contentWidth = width
+		lines = u.conversationLines(contentWidth)
+	}
+	scroll := u.scroll
 	maxScroll := max(0, len(lines)-bodyHeight)
 	if scroll > maxScroll {
 		scroll = maxScroll
@@ -1114,20 +1129,24 @@ func (u *uiState) renderBody(width, height int) []string {
 	return body
 }
 
-// scrollbar paints a one-column track and thumb over the body's last column.
-// The transcript keeps the width it wrapped at, so a long line loses its last
-// cell under the track rather than reflowing for it.
+// scrollbarColumns is the room the scrollbar needs: one blank column beside
+// the text, then the track itself.
+const scrollbarColumns = 2
+
+// scrollbar paints a one-column track and thumb in the body's last column,
+// leaving the column beside it blank. renderBody lays the transcript out two
+// columns narrower while the track is shown, so neither touches text.
 func (u *uiState) scrollbar(body []string, width, bodyHeight, maxScroll, scroll int) []string {
 	thumb, top := scrollbarThumb(bodyHeight, maxScroll, scroll)
 	track := u.theme.Fg("borderMuted", "│")
 	thumbs := u.theme.Fg("dim", "┃")
-	content := width - 1
+	content := width - 2
 	for i := range body {
 		glyph := track
 		if i >= top && i < top+thumb {
 			glyph = thumbs
 		}
-		body[i] = padVisible(truncateLine(body[i], content), content) + glyph
+		body[i] = padVisible(truncateLine(body[i], content), content) + " " + glyph
 	}
 	return body
 }

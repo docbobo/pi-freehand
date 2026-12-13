@@ -398,6 +398,98 @@ func TestCommandsHangUnderTheRunSummary(t *testing.T) {
 	}
 }
 
+// A blank hanging row separates a command (and its metadata) from the output
+// it prints, so the command and its response do not read as one block.
+func TestCommandOutputHasABlankRowBeforeIt(t *testing.T) {
+	for _, last := range []bool{false, true} {
+		u := newUIState()
+		command := "rg -n 'needle' ."
+		u.toolStart("1", "bash", command, "", 0, false)
+		u.toolEnd("1", false, time.Second, "out line")
+		call := uiBlock{Kind: "toolCall", ID: "1", Name: "bash", Args: map[string]any{"command": command}}
+		rows := u.commandDetailRows(call, false, detailOutput, 80, true, last)
+		want := "│  │"
+		if last {
+			want = "│"
+		}
+		found := false
+		for i, row := range rows {
+			if !strings.Contains(stripANSI(row), "out line") {
+				continue
+			}
+			found = true
+			if i == 0 {
+				t.Fatalf("last=%v: output has no command row above it", last)
+			}
+			if got := strings.TrimSpace(stripANSI(rows[i-1])); got != want {
+				t.Fatalf("last=%v: row before the output is %q, want the blank hanging row %q", last, got, want)
+			}
+		}
+		if !found {
+			t.Fatalf("last=%v: no output row drawn", last)
+		}
+	}
+
+	// A running command's streamed tail gets the same separation.
+	u := newUIState()
+	command := "tail -f log"
+	u.toolStart("1", "bash", command, "", 0, false)
+	u.toolUpdate("1", "streamed line")
+	call := uiBlock{Kind: "toolCall", ID: "1", Name: "bash", Args: map[string]any{"command": command}}
+	rows := u.commandDetail(call, false, detailFolded, 80, true)
+	for i, row := range rows {
+		if strings.Contains(stripANSI(row), "streamed line") {
+			if i == 0 || strings.TrimSpace(stripANSI(rows[i-1])) != "│" {
+				t.Fatalf("running tail is not separated from its command:\n%s", stripANSI(strings.Join(rows, "\n")))
+			}
+			return
+		}
+	}
+	t.Fatalf("running command drew no tail:\n%s", stripANSI(strings.Join(rows, "\n")))
+}
+
+// A command's first line wraps under the command text instead of losing its
+// tail at the right edge.
+func TestCommandRowWrapsItsText(t *testing.T) {
+	u := newUIState()
+	u.detail = detailFolded
+	command := "python3 - <<'PY' import json; print('last-token-0123456789') PY"
+	u.toolStart("1", "bash", command, "", 0, true)
+	u.toolEnd("1", false, time.Second, "[exit 0, 1.0s]")
+	call := uiBlock{Kind: "toolCall", ID: "1", Name: "bash", Args: map[string]any{"command": command}}
+	rows := u.commandDetail(call, false, detailFolded, 60, true)
+	joined := stripANSI(strings.Join(rows, "\n"))
+	for _, row := range rows {
+		if got := sdktui.VisibleWidth(stripANSI(row)); got > 60 {
+			t.Fatalf("row is %d cells, want at most 60: %q", got, stripANSI(row))
+		}
+	}
+	if !strings.Contains(compact(joined), compact(command)) {
+		t.Fatalf("command was cut:\n%s", joined)
+	}
+}
+
+// The commands mode draws the rest of a script, and those lines wrap too: a
+// long pattern or path must stay readable.
+func TestCommandScriptLinesWrap(t *testing.T) {
+	u := newUIState()
+	u.detail = detailCommands
+	command := "echo first\nrg -n 'a-very-long-pattern' README.md docs extensions | head -40 ending-token-9876543210"
+	u.toolStart("1", "bash", command, "", 0, true)
+	u.toolEnd("1", false, time.Second, "[exit 0, 1.0s]")
+	call := uiBlock{Kind: "toolCall", ID: "1", Name: "bash", Args: map[string]any{"command": command}}
+	rows := u.commandDetail(call, false, detailCommands, 60, true)
+	joined := stripANSI(strings.Join(rows, "\n"))
+	for _, row := range rows {
+		if got := sdktui.VisibleWidth(stripANSI(row)); got > 60 {
+			t.Fatalf("row is %d cells, want at most 60: %q", got, stripANSI(row))
+		}
+	}
+	if !strings.Contains(compact(joined), compact(strings.Split(command, "\n")[1])) {
+		t.Fatalf("script line was cut:\n%s", joined)
+	}
+}
+
 // Two command rows that both keep their metadata inline leave no hanging row
 // to carry the trunk, so a bare trunk row separates the siblings.
 func TestAdjacentOneRowCommandsGetATrunkRow(t *testing.T) {

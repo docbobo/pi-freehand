@@ -1052,7 +1052,7 @@ func (u *thread) commandDetailRows(call uiBlock, failed bool, mode uiDetail, wid
 	// the glyph.
 	textLead := uiPipe + blank + strings.Repeat(" ", sdktui.VisibleWidth(glyph))
 	out := make([]string, 0, 8)
-	head := u.md().mark(lead) + u.theme.Fg("accent", glyph) + first
+	head := u.theme.Fg("accent", glyph) + first
 	// The count, duration, timeout, closing status and cwd are not in the
 	// command line. They stay on it while the whole row fits, and otherwise
 	// hang underneath on a row of their own, where wrapping keeps them visible.
@@ -1085,11 +1085,13 @@ func (u *thread) commandDetailRows(call uiBlock, failed bool, mode uiDetail, wid
 		// The count keeps the single leading space it has always had.
 		tailSep = " "
 	}
-	if metaText != "" && sdktui.VisibleWidth(head)+sdktui.VisibleWidth(tailSep)+sdktui.VisibleWidth(metaText) <= width {
+	if metaText != "" && sdktui.VisibleWidth(lead)+sdktui.VisibleWidth(head)+sdktui.VisibleWidth(tailSep)+sdktui.VisibleWidth(metaText) <= width {
 		head += u.theme.Fg("dim", tailSep) + metaText
 		metaText = ""
 	}
-	out = append(out, truncateLine(head, width))
+	// The command wraps under its own text rather than losing its tail: a
+	// here-document or a long path is often the part that names the work.
+	out = append(out, u.md().wrapStyled(lead, textLead, head, width)...)
 	// The first mode keeps one line per command: the rest of a script or a
 	// here-document waits for the commands mode.
 	rest := failed || mode == detailCommands || mode == detailOutput
@@ -1097,7 +1099,7 @@ func (u *thread) commandDetailRows(call uiBlock, failed bool, mode uiDetail, wid
 		if !rest || line == "" {
 			break
 		}
-		out = append(out, u.md().mark(textLead)+truncateLine(styled[i+1], width-sdktui.VisibleWidth(textLead)))
+		out = append(out, u.md().wrapStyled(textLead, textLead, styled[i+1], width)...)
 	}
 	if metaText != "" {
 		indent := u.md().mark(textLead)
@@ -1108,7 +1110,10 @@ func (u *thread) commandDetailRows(call uiBlock, failed bool, mode uiDetail, wid
 	// the output belongs to the modes that draw it: the fold hides it and the
 	// output mode shows all of it.
 	if withTail && !failed && !st.Done {
-		out = append(out, u.outputLines(st.tail(3), "", textLead, width)...)
+		if tail := st.tail(3); len(tail) > 0 {
+			out = append(out, u.md().mark(textLead))
+			out = append(out, u.outputLines(tail, "", textLead, width)...)
+		}
 	}
 	if failed || mode == detailOutput {
 		var all []string
@@ -1133,7 +1138,12 @@ func (u *thread) commandDetailRows(call uiBlock, failed bool, mode uiDetail, wid
 		if len(all) == 1 && all[0] == "" {
 			all = nil
 		}
-		out = append(out, u.outputLines(all, lang, textLead, width)...)
+		if len(all) > 0 {
+			// A blank hanging row keeps the command and its response from
+			// reading as one block.
+			out = append(out, u.md().mark(textLead))
+			out = append(out, u.outputLines(all, lang, textLead, width)...)
+		}
 	}
 	return out
 }
